@@ -15,6 +15,7 @@ from cfgpu_mcp.adapters.inputs import (
     parse_inputs,
     parse_outputs,
 )
+from cfgpu_mcp.local_errors import Reason, Term
 from cfgpu_mcp.task_catalog import parse_tasks
 
 if TYPE_CHECKING:
@@ -597,7 +598,10 @@ class ModelAdapter(ABC):
         }
         for cls, tt in expected.items():
             if isinstance(req, cls) and self.task_type != tt:
-                return False, f"{self.model_name} is a {self.task_type} model, not a {tt} model"
+                return False, Reason(
+                    f"{self.model_name} is a {self.task_type} model, not a {tt} model",
+                    "wrong_task_type", model=self.model_name, model_type=Term(self.task_type), task_type=Term(tt),
+                )
         # Regions are checked here, for every adapter, rather than in the two adapters
         # that accept them — the gate exists precisely for the models that do *not*, and
         # one left unguarded silently drops the coordinates and bills for the wrong
@@ -620,19 +624,20 @@ class ModelAdapter(ABC):
             and req.quality_tier in _IMAGE_EXTRA_QUALITY_TIERS
             and req.quality_tier not in self.extra_quality_tiers
         ):
-            return False, (
+            allowed = ["fast", "balanced", "best", *sorted(self.extra_quality_tiers)]
+            return False, Reason(
                 f"{self.model_name} does not support quality_tier {req.quality_tier} "
-                f"(supported: fast, balanced, best"
-                + "".join(f", {t}" for t in sorted(self.extra_quality_tiers))
-                + ")"
+                f"(supported: {', '.join(allowed)})",
+                "quality_tier_unsupported", model=self.model_name, value=req.quality_tier, allowed=allowed,
             )
         if isinstance(req, GenerateImageInput) and (
             self.max_images_per_request is not None
             and req.n > self.max_images_per_request
         ):
-            return False, (
+            return False, Reason(
                 f"{self.model_name} supports n values from 1 to "
-                f"{self.max_images_per_request} (got {req.n})"
+                f"{self.max_images_per_request} (got {req.n})",
+                "n_too_large", model=self.model_name, max=self.max_images_per_request, value=req.n,
             )
         if isinstance(req, GenerateVideoInput):
             if not req.prompt.strip() and not (
@@ -642,26 +647,32 @@ class ModelAdapter(ABC):
                 or req.reference_videos
                 or req.reference_audios
             ):
-                return False, "text-to-video requires a non-empty prompt"
+                return False, Reason("text-to-video requires a non-empty prompt", "prompt_required")
             duration_seconds = self.resolve_duration_seconds(req)
             if duration_seconds == -1 and not self.accepts_smart_duration:
-                return False, (
+                return False, Reason(
                     f"{self.model_name} requires an explicit duration: set duration_seconds "
                     f"to {self.min_duration_seconds}–{self.max_duration_seconds} seconds (-1, a model-chosen duration, "
-                    f"is accepted only by the Seedance family)"
+                    f"is accepted only by the Seedance family)",
+                    "duration_required", model=self.model_name,
+                    min=self.min_duration_seconds, max=self.max_duration_seconds,
                 )
             if duration_seconds != -1 and duration_seconds < self.min_duration_seconds:
-                return False, (
+                return False, Reason(
                     f"{self.model_name} supports explicit durations of "
-                    f"{self.min_duration_seconds}–{self.max_duration_seconds} seconds"
+                    f"{self.min_duration_seconds}–{self.max_duration_seconds} seconds",
+                    "duration_out_of_range", model=self.model_name,
+                    min=self.min_duration_seconds, max=self.max_duration_seconds, value=duration_seconds,
                 )
             if duration_seconds != -1 and duration_seconds > self.max_duration_seconds:
                 # Offer -1 only where it is accepted: suggesting it to every model sent
                 # callers from one refusal straight into the next.
                 smart = " (or -1 for a model-chosen duration)" if self.accepts_smart_duration else ""
-                return False, (
+                return False, Reason(
                     f"{self.model_name} supports explicit durations of "
-                    f"{self.min_duration_seconds}–{self.max_duration_seconds} seconds{smart}"
+                    f"{self.min_duration_seconds}–{self.max_duration_seconds} seconds{smart}",
+                    "duration_out_of_range", model=self.model_name,
+                    min=self.min_duration_seconds, max=self.max_duration_seconds, value=duration_seconds,
                 )
             if self.inputs is not None:
                 ok, reason = check_declared_inputs(self.model_name, self.inputs, req)
@@ -677,9 +688,10 @@ class ModelAdapter(ABC):
                 return False, reason
             resolution = self.resolve_resolution(req)
             if self.resolutions is not None and resolution not in self.resolutions:
-                return False, (
+                return False, Reason(
                     f"{self.model_name} does not support resolution "
-                    f"{resolution} (supported: {', '.join(self.resolutions)})"
+                    f"{resolution} (supported: {', '.join(self.resolutions)})",
+                    "resolution_unsupported", model=self.model_name, value=resolution, allowed=list(self.resolutions),
                 )
         return True, ""
 
@@ -688,9 +700,10 @@ class ModelAdapter(ABC):
             return True, ""
         if req.aspect_ratio in self.aspect_ratios:
             return True, ""
-        return False, (
+        return False, Reason(
             f"{self.model_name} does not support aspect_ratio {req.aspect_ratio} "
-            f"(supported: {', '.join(self.aspect_ratios)})"
+            f"(supported: {', '.join(self.aspect_ratios)})",
+            "aspect_ratio_unsupported", model=self.model_name, value=req.aspect_ratio, allowed=list(self.aspect_ratios),
         )
 
     def translate_task_failure(self, error: str) -> tuple[str, str, bool | None] | None:

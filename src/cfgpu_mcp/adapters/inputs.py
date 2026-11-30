@@ -29,6 +29,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from cfgpu_mcp.local_errors import Reason, Term
+
 if TYPE_CHECKING:
     from cfgpu_mcp.tool_registry import GenerateVideoInput
 
@@ -244,13 +246,18 @@ def check_declared_inputs(
     if refuse_undeclared:
         for name in INPUT_SLOTS.get(_task_of(req), ()):
             if getattr(req, name, None) and name not in inputs:
-                return False, f"{model_name} does not accept {name}"
+                return False, Reason(
+                    f"{model_name} does not accept {name}", "input_not_accepted", model=model_name, slot=Term(name)
+                )
     for name, slot in inputs.items():
         if slot.max is None or name in _FRAME_SLOTS:
             continue
         values = getattr(req, name) or []
         if len(values) > slot.max:
-            return False, f"{model_name} accepts at most {slot.max} {name} (got {len(values)})"
+            return False, Reason(
+                f"{model_name} accepts at most {slot.max} {name} (got {len(values)})",
+                "input_too_many", model=model_name, slot=Term(name), max=slot.max, value=len(values),
+            )
     audio = inputs.get("reference_audios")
     if (
         audio is not None
@@ -258,8 +265,9 @@ def check_declared_inputs(
         and not audio.standalone
         and not any(getattr(req, name) for name in _VISUAL_SLOTS)
     ):
-        return False, (
+        return False, Reason(
             f"{model_name} does not accept audio-only input; "
-            "include at least one image or video input with reference_audios"
+            "include at least one image or video input with reference_audios",
+            "audio_only_input", model=model_name,
         )
     return True, ""

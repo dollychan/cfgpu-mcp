@@ -8,6 +8,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
 from cfgpu_mcp.adapters.base import drop_inert_feature_switches
+from cfgpu_mcp.local_errors import Issue, Term, refusal_issue
 from cfgpu_mcp.adapters.prompt_render import RenderOutcome, render_for
 from cfgpu_mcp.client.cfgpu_client import CFGPUClient
 from cfgpu_mcp.client.repository import TaskRepository
@@ -693,6 +694,7 @@ def validate_request(
             # The reason names the parameter and the fix; a generic "or pick another
             # model" tail would only pull the caller off it (same as router.resolve).
             card_hint=False,
+            issues=[refusal_issue(reason, adapter.model_name)],
         )
     # Handle mistakes caused by frames riding beside references, held back by the schema
     # so a model refusing that combination reports the conflict first. A model that
@@ -706,6 +708,7 @@ def validate_request(
             error_type="invalid_params",
             user_message=frame_placeholder_message(deferred[0], frame),
             original={"model": req.model},
+            issues=[Issue("placeholder_names_frame", {"slot": Term(frame)})],
             model_id=adapter.model_name,
             card_hint=False,
         )

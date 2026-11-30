@@ -1,10 +1,11 @@
 import copy
 import json
+import re
 from unittest.mock import MagicMock
 
 import pytest
 
-from cfgpu_mcp.error_normalization import SUBMISSION_LOST_REMEDIES, localize_error, normalize_error
+from cfgpu_mcp.error_normalization import MCP_RULES, SUBMISSION_LOST_REMEDIES, localize_error, match_mcp_message, normalize_error
 from cfgpu_mcp.errors import CFGPUError, tool_error_dict, tool_error_result
 from cfgpu_mcp.task_manager import Task, task_failed_error
 
@@ -205,9 +206,11 @@ async def test_task_lookup_errors_are_localized(call):
     }}
 
     wire = tool_error_result(empty.value)
+    # The agent keeps its remedy; the person is told the fact only.
     assert json.loads(wire.content[0].text)["message"] == empty.value.user_message
-    assert wire.structuredContent["message_i18n"]["zh"] == empty.value.user_message
-    assert wire.structuredContent["message_i18n"]["en"].startswith("request_id is missing")
+    assert wire.structuredContent["message_i18n"] == {
+        "zh": "缺少任务标识。", "en": "The task identifier is missing.",
+    }
 
 
 @pytest.mark.asyncio
@@ -266,12 +269,53 @@ def test_client_messages_are_localized_verbatim_in_zh():
         CFGPUError.from_http_response(404, {"error": {"message": "Not Found"}}),
         CFGPUError("unknown", "网络请求失败：Cannot connect to host"),
     ]
+    # Messages whose remedy is addressed to the agent or the operator: the person gets
+    # the leading fact only. Everything else is the agent's message, verbatim in zh.
+    shortened = {
+        "connect_timeout": "通常是服务端到上游的网络不通。",
+        "auth_invalid": "服务凭据无效或已过期。",
+    }
     for err in errors:
         translated = localize_error(err.user_message, err.original, err.error_type)
         assert translated is not None, err.user_message
-        # The zh side is the message the agent already reads, not a paraphrase of it.
-        assert translated["zh"] == err.user_message
         assert translated["en"] and translated["en"] != translated["zh"]
+        rule = match_mcp_message(err.user_message)[0].key
+        if rule in shortened:
+            assert translated["zh"].endswith(shortened[rule])
+            assert translated["zh"] != err.user_message
+        else:
+            assert translated["zh"] == err.user_message
+
+
+#: Wording only the agent (tool / parameter names, "tell the user") or the operator
+#: (credentials, environment, headers) can act on.
+_NOT_FOR_A_PERSON = re.compile(
+    r"task_status|task_wait|understand_vision|analysis_depth|generate_\*|request_id|task_id|"
+    r"CFGPU_API_TOKEN|Authorization|环境变量|environment variable|请求头|header|告诉用户|tell the user|"
+    r"重新发起|重新提交|Submit (?:the request )?again"
+)
+
+#: The rules whose translation was stripped of such advice (2026-11-30). Others, e.g.
+#: ``task_not_found`` ("未找到 request_id 为 … 的任务"), state a fact and are left alone.
+_STRIPPED = {
+    "request_id_missing", "request_id_row_unreadable", "task_id_unparsed", "connect_timeout",
+    "auth_invalid", "auth_missing", "auth_provider_missing",
+}
+
+
+@pytest.mark.parametrize("rule", [r for r in MCP_RULES if r.key in _STRIPPED] + list(SUBMISSION_LOST_REMEDIES),
+                         ids=lambda r: r.key)
+def test_person_facing_translations_carry_no_agent_or_operator_advice(rule):
+    assert not _NOT_FOR_A_PERSON.search(rule.zh), rule.zh
+    assert not _NOT_FOR_A_PERSON.search(rule.en), rule.en
+
+
+def test_generic_advice_a_person_can_follow_is_kept():
+    by_key = {r.key: r for r in MCP_RULES}
+    assert by_key["rate_limit"].zh.endswith("请稍后重试。")
+    assert by_key["quota_exceeded"].zh.endswith("请检查余额。")
+    assert by_key["content_blocked"].zh.endswith("请修改 prompt 后重试。")
+    assert by_key["model_unavailable_mcp"].zh.endswith("请尝试其他模型。")
 
 
 def test_submission_lost_remedies_mirror_task_manager():
@@ -287,9 +331,10 @@ def test_submission_lost_translates_reason_and_remedy_or_nothing():
     remedy = _submission_lost_remedy(MagicMock(task_type="video"))
     known = "Upstream network error: request timed out" + remedy
     translated = localize_error(known, None, "submission_lost")
-    assert translated["zh"].endswith(remedy)
+    # The agent's remedy (resend, task_status cannot find it) is not the person's.
+    assert translated["zh"] == "上游网络请求超时，未取得生成结果。这次请求的结果没能取回。"
     assert translated["en"].startswith("The upstream network request timed out")
-    assert translated["en"].endswith("Submit the request again.")
+    assert translated["en"].endswith("This request's result could not be retrieved.")
     # An untranslatable reason must not be dropped behind a translated remedy.
     assert localize_error("something new" + remedy, None, "submission_lost") is None
 
@@ -314,8 +359,8 @@ async def test_last_error_translation_rides_structured_content(monkeypatch, name
     assert content["last_error"] == last_error  # the model's view is unchanged
     assert "message_i18n" not in wire.content[0].text
     assert wire.structuredContent == {"last_error": {**last_error, "message_i18n": {
-        "zh": "API Token 无效或已过期，请检查 CFGPU_API_TOKEN。",
-        "en": "The API token is invalid or expired. Check CFGPU_API_TOKEN.",
+        "zh": "服务凭据无效或已过期。",
+        "en": "The service credential is invalid or expired.",
     }}}
     # A host merging structuredContent over content keeps every original field.
     merged = {**content, **wire.structuredContent}

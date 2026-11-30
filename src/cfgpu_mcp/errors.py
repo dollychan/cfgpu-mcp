@@ -78,6 +78,7 @@ class CFGPUError(Exception):
         request_id: str | None = None,
         card_hint: bool | None = None,
         outcome_unknown: bool = False,
+        issues: list | None = None,
     ) -> None:
         super().__init__(user_message)
         self.error_type: ErrorType = error_type
@@ -121,6 +122,17 @@ class CFGPUError(Exception):
         # definitively, and collapsing an answerable case into this flag costs the
         # caller its next move.
         self.outcome_unknown: bool = outcome_unknown
+        # What a *person* should read about a parameter error raised here, before
+        # anything was sent (``local_errors.Issue``). Rendered into
+        # ``structuredContent.message_i18n`` by ``tool_error_result``; never into
+        # ``content``, which keeps ``user_message`` and its agent-facing remedy. A
+        # ``supports()`` reason handed over as ``user_message`` brings its own.
+        if issues is None:
+            from cfgpu_mcp.local_errors import issue_of
+
+            own = issue_of(user_message)
+            issues = [own] if own is not None else None
+        self.issues: list | None = issues
 
     def __repr__(self) -> str:
         return f"CFGPUError(type={self.error_type!r}, retryable={self.retryable}, msg={self.user_message!r})"
@@ -253,11 +265,19 @@ def tool_error_result(e: Exception) -> dict | CallToolResult:
     from mcp.types import CallToolResult, TextContent
     from cfgpu_mcp.error_normalization import localize_error
 
+    from pydantic import ValidationError
+    from cfgpu_mcp.local_errors import humanize, humanize_validation_error
+
     result = tool_error_dict(e)
-    translations = (
-        localize_error(e.user_message, e.original, e.error_type)
-        if isinstance(e, CFGPUError) else None
-    )
+    if isinstance(e, CFGPUError):
+        # A local parameter error is rendered from its own Issue (problem only, no
+        # agent remedy); anything else — upstream wording, our transport messages —
+        # goes through the allowlisted translation tables.
+        translations = humanize(e.issues or ()) or localize_error(e.user_message, e.original, e.error_type)
+    elif isinstance(e, ValidationError):
+        translations = humanize_validation_error(e)
+    else:
+        translations = None
     if translations is None:
         return result
     return CallToolResult(

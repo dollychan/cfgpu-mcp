@@ -48,6 +48,7 @@ from cfgpu_mcp.adapters.dialect import (
 from cfgpu_mcp.adapters import prompt_markup as markup
 from cfgpu_mcp.adapters.regions import _PLACEHOLDER, is_real_call, resolve_image_refs
 from cfgpu_mcp.errors import CFGPUError
+from cfgpu_mcp.local_errors import Reason, Term
 
 if TYPE_CHECKING:
     from cfgpu_mcp.adapters.base import ModelAdapter
@@ -417,27 +418,31 @@ def check_prompt_refs(adapter: "ModelAdapter", req: Any) -> tuple[bool, str]:
             target = handles.get(node.token)
             if target is not None and target[0] not in dialect.ref:
                 slot = next(s for s, k in SLOT_KIND.items() if k == target[0])
-                return False, (
+                return False, Reason(
                     f"{adapter.model_name} 不能在 prompt 里点名 {slot} 中的素材（[[{node.token}]]）："
                     f"这类素材对该模型只有固定用途，不由 prompt 指派角色。请去掉这个占位符、用自然语言"
-                    f"描述它的用途，或换一个能在 prompt 里引用该类素材的模型。"
+                    f"描述它的用途，或换一个能在 prompt 里引用该类素材的模型。",
+                    "prompt_ref_kind_unsupported", model=adapter.model_name, slot=Term(slot),
                 )
 
     duration = _duration(adapter, req)
     for shot in markup.shots(nodes):
         if duration is not None and shot.end > duration:
-            return False, (
+            return False, Reason(
                 f"[[shot {markup.format_seconds(shot.start)}-{markup.format_seconds(shot.end)}]] "
                 f"超出了视频时长：{adapter.model_name} 这次生成 {duration} 秒。请把分镜写在时长之内，"
-                f"或把 duration_seconds 设为能装下全部分镜的秒数。"
+                f"或把 duration_seconds 设为能装下全部分镜的秒数。",
+                "shot_past_duration", start=markup.format_seconds(shot.start),
+                end=markup.format_seconds(shot.end), duration=duration,
             )
 
     try:
         rendered = _render_nodes(nodes, req, dialect, adapter)
     except _Unrenderable as gap:
-        return False, (
+        return False, Reason(
             f"{adapter.model_name} 不支持 prompt 里的 {gap.what} 标记。请改用自然语言描述，"
-            f"或换一个支持这种标记的模型。"
+            f"或换一个支持这种标记的模型。",
+            "prompt_marker_unsupported", model=adapter.model_name,
         )
 
     if dialect.required and not lenient:
@@ -455,11 +460,12 @@ def check_prompt_refs(adapter: "ModelAdapter", req: Any) -> tuple[bool, str]:
                 handle = refs[i] if i < len(refs) else ""
                 missing.append(f"{slot}[{i}]" + (f"（[[{handle}]]）" if handle else ""))
         if missing:
-            return False, (
+            return False, Reason(
                 f"{adapter.model_name} 只使用 prompt 里点名的参考素材，没点名的会被静默忽略、照常计费。"
                 f"以下参考素材没有在 prompt 中被引用：{'、'.join(missing)}。请在 prompt 里用 "
                 f"[[<句柄>]] 写出每个素材在画面里扮演什么（句柄即该素材在同序的 image_refs / "
-                f"video_refs / audio_refs 中的对应项），本次请求未发送。"
+                f"video_refs / audio_refs 中的对应项），本次请求未发送。",
+                "references_unnamed", model=adapter.model_name, count=len(missing),
             )
 
     return True, ""

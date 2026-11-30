@@ -58,7 +58,7 @@ def main():
         values = (rule.key, rule.pattern, rule.zh, rule.en, str(len(hits[rule.key])), ", ".join(map(str, hits[rule.key])))
         lines.append("| " + " | ".join(v.replace("|", "&#124;") for v in values) + " |")
     lines += ["", f"未匹配行：{missing}。这些记录仅有 failed 状态而无错误原因（部分外层为 200/success）；不能据此推断具体原因，沿用原有失败处理。", f"全空行：{empty}，不构造错误。"]
-    lines += ['', '## MCP 侧文案', '', '以下为本服务自己产生的错误文案（如 request_id 不存在、缺少 request_id、提交结果丢失、超时与网络失败），先按上表匹配上游原因，未命中再按下表匹配。整句翻译（含本服务给出的处理建议，因为 content.message 中已有）；原文为中文的，中文与 content.message 原文一致；原文为英文的（如「Task … not found.」）给出中文译文；{raw}/{detail} 为上游原文或异常文本，原样填入。', 'submission_lost 的文案为「原因 + 补救说明」：两段都能翻译时拼接返回；原因未命中则整体不添加 message_i18n，避免客户端展示的信息少于模型看到的。', '', '| 规则 ID | 匹配模式（正则） | 中文 | English |', '| --- | --- | --- | --- |']
+    lines += ['', '## MCP 侧文案', '', '以下为本服务自己产生的错误文案（如 request_id 不存在、缺少 request_id、提交结果丢失、超时与网络失败），先按上表匹配上游原因，未命中再按下表匹配。译文给人看，content.message 仍归 agent：事实照译，人自己能照做的通用建议（稍后重试、修改 prompt、检查余额、换模型）保留；写给 agent 的操作说明（工具名、参数名、「换一个 request_id 重新提交」「请告诉用户…」）和写给运维的配置说明（CFGPU_API_TOKEN、环境变量、请求头）不进译文。其余中文与 content.message 原文一致；原文为英文的（如「Task … not found.」）给出中文译文；{raw}/{detail} 为上游原文或异常文本，原样填入。', 'submission_lost 的 content.message 为「原因 + 补救说明」，译文为「原因 + 结果没能取回」（不含补救）：原因能翻译时拼接返回；原因未命中则整体不添加 message_i18n，避免客户端展示的信息少于模型看到的。', '', '| 规则 ID | 匹配模式（正则） | 中文 | English |', '| --- | --- | --- | --- |']
     for rule in (*MCP_RULES, *SUBMISSION_LOST_REMEDIES):
         values = (rule.key, rule.pattern, rule.zh, rule.en)
         lines.append("| " + " | ".join(v.replace("|", "&#124;") for v in values) + " |")

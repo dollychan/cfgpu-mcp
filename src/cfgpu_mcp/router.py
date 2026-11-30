@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from cfgpu_mcp.adapters.base import drop_inert_feature_switches
 from cfgpu_mcp.adapters.registry import AdapterRegistry
 from cfgpu_mcp.errors import CFGPUError
+from cfgpu_mcp.local_errors import Issue, Term, refusal_issue
 from cfgpu_mcp.tool_registry import (
     GenerateAudioInput,
     GenerateImageInput,
@@ -102,6 +103,7 @@ class ModelRouter:
                 error_type="invalid_params",
                 user_message=f"未知 model：{name}。当前可用、{kind} model：{', '.join(available)}。",
                 original={"model": name},
+                issues=[Issue("model_unknown", {"model": name})],
             ) from e
 
     def resolve(
@@ -118,6 +120,7 @@ class ModelRouter:
                     error_type="invalid_params",
                     user_message="model candidate list must not be empty; use 'auto' explicitly",
                     original={"model": model},
+                    issues=[Issue("model_list_empty")],
                 )
             return self.select_model(req, allowed=model, for_validation=for_validation)
         if model == "auto":
@@ -158,6 +161,7 @@ class ModelRouter:
                 original={"model": model},
                 model_id=adapter.model_name,
                 card_hint=False,
+                issues=[refusal_issue(reason, adapter.model_name)],
             )
         return adapter
 
@@ -193,6 +197,7 @@ class ModelRouter:
                         f"{sorted(unknown)}。请改用当前可用、task_type 为 {task_type} 的 model_id。"
                     ),
                     original={"model": allowed},
+                    issues=[Issue("model_list_unknown", {"task_type": Term(task_type), "models": sorted(unknown)})],
                 )
             candidates = [a for a in candidates if id(a) in chosen]
 
@@ -233,17 +238,19 @@ class ModelRouter:
             # choice gives — concrete and self-consistent. All of them would be
             # kilobytes of advice that mostly contradicts itself.
             first = self._rank([(self._score(a, req), a) for a in candidates], req)[0]
+            first_reason = first.supports(req)[1]
             others = len(candidates) - 1
             tail = f"其余 {others} 个候选模型同样不能执行这组参数。" if others else ""
             raise CFGPUError(
                 error_type="invalid_params",
                 user_message=(
                     f"model=auto 没有找到能按当前参数执行的模型。首选候选 {first.model_name} 的原因："
-                    f"{first.supports(req)[1]} {tail}本次请求未发送。"
+                    f"{first_reason} {tail}本次请求未发送。"
                 ),
                 original={"model": req.model},
                 retryable=False,
                 card_hint=False,
+                issues=[Issue("no_model_fits", {"reason": refusal_issue(first_reason, first.model_name)})],
             )
         return self._rank(scored, req)[0]
 

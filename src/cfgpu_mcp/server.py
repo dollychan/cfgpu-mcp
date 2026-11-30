@@ -10,7 +10,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from cfgpu_mcp import config
-from cfgpu_mcp.errors import format_validation_error
+from cfgpu_mcp.errors import tool_error_result
 from cfgpu_mcp.tool_registry import apply_media_annotations, apply_model_enum, get_field_descriptions
 from cfgpu_mcp.tools import generate, models, tasks, templates, understand
 
@@ -37,15 +37,17 @@ async def _lifespan(_server: FastMCP) -> AsyncIterator[None]:
 
 
 class _CfdreamMCP(FastMCP):
-    """FastMCP whose argument-validation errors read as plain field messages.
+    """FastMCP whose argument-validation errors take the same shape as every other one.
 
     FastMCP validates the arguments against the signature *before* the tool body runs
-    and raises ``ToolError(f"Error executing tool {name}: {exc}")`` — so a validator's
-    ``ValueError`` (e.g. ``RegionSpec``'s) reaches the caller with pydantic's
-    ``[type=…, input_value=…]`` tail and an errors.pydantic.dev link, on a
-    ``validate_only`` preflight as much as on a real call. The tool bodies' own
-    ``tool_error_dict`` never sees these. Only the message text changes: it is still a
-    ``ToolError`` with the same prefix, so the MCP result stays ``isError``.
+    and raises ``ToolError(f"Error executing tool {name}: {exc}")``, which the protocol
+    layer turns into ``isError`` text: no ``error_type``, no ``retryable``, no
+    ``structuredContent`` — and pydantic's ``[type=…, input_value=…]`` tail plus an
+    errors.pydantic.dev link. A missing argument or a bad enum then looked nothing like
+    a ``supports()`` refusal of the same kind of mistake, and a client had no
+    ``message_i18n`` to show. So it is answered here exactly as the tool bodies answer a
+    ``ValidationError`` (``tool_error_result``): ``content.error`` with
+    ``invalid_params``, ``isError=False``, the person-facing text on the side channel.
     """
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -54,7 +56,7 @@ class _CfdreamMCP(FastMCP):
         except ToolError as exc:
             cause = exc.__cause__
             if isinstance(cause, ValidationError):
-                raise ToolError(f"Error executing tool {name}: {format_validation_error(cause)}") from cause
+                return tool_error_result(cause)
             raise
 
 

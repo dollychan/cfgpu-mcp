@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from cfgpu_mcp.adapters.base import models_with_task
 from cfgpu_mcp.errors import CFGPUError
+from cfgpu_mcp.local_errors import Issue, Reason
 
 if TYPE_CHECKING:
     from cfgpu_mcp.adapters.base import ModelAdapter
@@ -243,6 +244,7 @@ def _unresolved(tokens: list[str], refs: list[str], regions: list["RegionSpec"])
         original={"placeholder": tokens[0], "placeholders": tokens, "candidates": valid},
         # Same reason as _ambiguous: the message already lists the exact alternatives.
         card_hint=False,
+        issues=[Issue("placeholder_unresolved", {"count": len(tokens)})],
     )
 
 
@@ -281,6 +283,7 @@ def _ambiguous(token: str, candidates: list[str], *, kind: str) -> CFGPUError:
         # The card cannot answer "which of these did you mean" — the message already
         # lists the exact alternatives, so the generic pointer would only add noise.
         card_hint=False,
+        issues=[Issue("placeholder_ambiguous")],
     )
 
 
@@ -500,7 +503,11 @@ def check_regions(adapter: "ModelAdapter", req) -> tuple[bool, str]:
     understand = isinstance(req, UnderstandVisionInput)
     task = _TASK_UNDERSTAND if understand else _TASK_EDIT
     if task not in adapter.tasks:
-        return False, unsupported_reason(adapter.model_name, understand=understand)
+        return False, Reason(
+            unsupported_reason(adapter.model_name, understand=understand),
+            "region_understanding_unsupported" if understand else "region_edit_unsupported",
+            model=adapter.model_name,
+        )
     slot = (adapter.inputs or {}).get("regions")
     cap = slot.max_per_image if slot else None
     if cap is not None:
@@ -509,9 +516,10 @@ def check_regions(adapter: "ModelAdapter", req) -> tuple[bool, str]:
             counts[r.image_index] = counts.get(r.image_index, 0) + 1
         worst = max(counts.items(), key=lambda kv: kv[1])
         if worst[1] > cap:
-            return False, (
+            return False, Reason(
                 f"{adapter.model_name} 每张图最多接受 {cap} 个区域，"
                 f"但 image_index={worst[0]} 上有 {worst[1]} 个。"
-                f"请分多次调用，每次只处理其中 {cap} 个区域。"
+                f"请分多次调用，每次只处理其中 {cap} 个区域。",
+                "regions_too_many", model=adapter.model_name, max=cap, image=worst[0] + 1, value=worst[1],
             )
     return True, ""

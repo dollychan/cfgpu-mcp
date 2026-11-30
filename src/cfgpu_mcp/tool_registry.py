@@ -11,6 +11,8 @@ from typing import Annotated, Any, Literal, Optional
 from mcp.types import CallToolResult, TextContent
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, PrivateAttr, field_validator, model_validator
 
+from cfgpu_mcp.local_errors import LocalValueError, Term
+
 
 # ── Media (material) slot annotations ───────────────────────────────────────
 #
@@ -213,7 +215,7 @@ class RegionSpec(BaseModel):
     @classmethod
     def _validate_image_index(cls, v: int) -> int:
         if v < 0:
-            raise ValueError(f"image_index={v} must be >= 0 (0-based index into the image slot)")
+            raise LocalValueError(f"image_index={v} must be >= 0 (0-based index into the image slot)", "region_image_index_invalid")
         return v
 
     @field_validator("box")
@@ -224,17 +226,19 @@ class RegionSpec(BaseModel):
         # refusal repeating them ("divide by the width") is an invitation to start
         # computing boxes by hand.
         if len(v) != 4:
-            raise ValueError(f"box must have exactly 4 values [x1, y1, x2, y2], got {len(v)}")
+            raise LocalValueError(f"box must have exactly 4 values [x1, y1, x2, y2], got {len(v)}", "region_box_invalid")
         if any(not (0.0 <= c <= 1.0) for c in v):
-            raise ValueError(
+            raise LocalValueError(
                 "box is out of range: every coordinate is a fraction in [0, 1] of the "
-                "image's width (x) / height (y), never pixels."
+                "image's width (x) / height (y), never pixels.",
+                "region_box_out_of_range",
             )
         x1, y1, x2, y2 = v
         if x1 >= x2 or y1 >= y2:
-            raise ValueError(
+            raise LocalValueError(
                 "box is empty or inverted: it must satisfy x1<x2 and y1<y2 "
-                "(x first, origin top-left)."
+                "(x first, origin top-left).",
+                "region_box_empty",
             )
         return [round(c, COORD_DECIMALS) for c in v]
 
@@ -244,7 +248,7 @@ class RegionSpec(BaseModel):
         if v is None:
             return v
         if len(v) != 2 or any(c <= 0 for c in v):
-            raise ValueError(f"image_size must be [width, height] with both > 0, got {v}")
+            raise LocalValueError(f"image_size must be [width, height] with both > 0, got {v}", "region_image_size_invalid")
         return v
 
 
@@ -265,17 +269,19 @@ def _validate_regions(
     n_images = len(images or [])
     if regions:
         if n_images == 0:
-            raise ValueError(
+            raise LocalValueError(
                 f"regions were supplied but {image_slot} is empty — a region marks a "
                 f"place *on an image*, so the annotated image must be passed in "
-                f"{image_slot} as well."
+                f"{image_slot} as well.",
+                "regions_without_image",
             )
         for r in regions:
             if r.image_index >= n_images:
-                raise ValueError(
+                raise LocalValueError(
                     f"region image_index={r.image_index} is out of range: "
                     f"{image_slot} has {n_images} image(s), so valid indices are "
-                    f"0..{n_images - 1}."
+                    f"0..{n_images - 1}.",
+                    "region_image_missing", image=r.image_index + 1, count=n_images,
                 )
         # One image has one size. Two different sizes reported for the same index means
         # the caller crossed two images' metadata — which also means at least one set of
@@ -286,16 +292,18 @@ def _validate_regions(
                 continue
             seen = sizes.setdefault(r.image_index, r.image_size)
             if seen != r.image_size:
-                raise ValueError(
+                raise LocalValueError(
                     f"regions on image_index={r.image_index} report different "
                     f"image_size values ({seen} vs {r.image_size}); one image has one "
-                    f"size, so this means two images' metadata got crossed."
+                    f"size, so this means two images' metadata got crossed.",
+                    "region_image_size_conflict", image=r.image_index + 1,
                 )
     if image_refs is not None and len(image_refs) != n_images:
-        raise ValueError(
+        raise LocalValueError(
             f"image_refs has {len(image_refs)} entry/entries but {image_slot} has "
             f"{n_images} — image_refs is one handle per image, in the same order, so "
-            f"the two must be the same length (or omit image_refs entirely)."
+            f"the two must be the same length (or omit image_refs entirely).",
+            "refs_length_mismatch", slot=Term(image_slot),
         )
 
 
@@ -510,39 +518,43 @@ def _validate_video_refs(req: Any) -> None:
             deferred.extend(extra)
             refs = [h for h in refs if h not in frame_values]
         if len(refs) != len(items):
-            raise ValueError(
+            raise LocalValueError(
                 f"{refs_name} has {len(refs)} entry/entries but {slot} has {len(items)} — "
                 f"{refs_name} is one handle per item, in the same order, so the two must be "
                 f"the same length (use an empty string for an item you will not refer to, "
-                f"or omit {refs_name} entirely)."
+                f"or omit {refs_name} entirely).",
+                "refs_length_mismatch", slot=Term(slot),
             )
         for i, handle in enumerate(refs):
             if not handle:
                 continue
             if handle != handle.strip() or _HANDLE_FORBIDDEN & set(handle):
-                raise ValueError(
+                raise LocalValueError(
                     f"{refs_name}[{i}] = {handle!r} is not a usable handle: no surrounding "
-                    f"whitespace and none of '#', '[' or ']'."
+                    f"whitespace and none of '#', '[' or ']'.",
+                    "ref_handle_invalid",
                 )
             if markup.is_reserved(handle):
-                raise ValueError(
+                raise LocalValueError(
                     f"{refs_name}[{i}] = {handle!r} is not a usable handle: "
                     f"{', '.join(sorted(markup.KEYWORDS))} are reserved prompt keywords "
                     f"([[shot ...]], [[say ...]], ...), so a handle may not be one of them or start "
-                    f"with one followed by a space, colon or '='."
+                    f"with one followed by a space, colon or '='.",
+                    "ref_handle_invalid",
                 )
             if handle in owner:
-                raise ValueError(
+                raise LocalValueError(
                     f"handle {handle!r} names both {owner[handle]} and {slot}[{i}]; a "
                     f"`[[{handle}]]` in prompt could then mean either, so each handle must "
-                    f"name exactly one item."
+                    f"name exactly one item.",
+                    "ref_handle_duplicate",
                 )
             owner[handle] = f"{slot}[{i}]"
 
     try:
         nodes = markup.parse(req.prompt or "")
     except markup.MarkupError as exc:
-        raise ValueError(f"prompt markup is malformed: {exc} Nothing was sent.") from None
+        raise LocalValueError(f"prompt markup is malformed: {exc} Nothing was sent.", "prompt_markup_malformed") from None
     # An explicit duration is the same on every model, so a shot past it is a
     # model-independent mistake; with the duration unset each model resolves its own and
     # supports() judges it per model.
@@ -550,20 +562,22 @@ def _validate_video_refs(req: Any) -> None:
     if isinstance(duration, int) and duration > 0:
         for shot in markup.shots(nodes):
             if shot.end > duration:
-                raise ValueError(
+                raise LocalValueError(
                     f"[[shot {markup.format_seconds(shot.start)}-{markup.format_seconds(shot.end)}]] "
                     f"ends after the video does (duration_seconds={duration}); keep every shot "
-                    f"within the duration, or raise duration_seconds to fit them. Nothing was sent."
+                    f"within the duration, or raise duration_seconds to fit them. Nothing was sent.",
+                    "shot_past_duration", start=markup.format_seconds(shot.start), end=markup.format_seconds(shot.end), duration=duration,
                 )
     for node in nodes:
         if not isinstance(node, markup.Ref):
             continue
         token = node.token
         if "#" in token:
-            raise ValueError(
+            raise LocalValueError(
                 f"prompt placeholder [[{token}]] names a region, but generate_video takes "
                 f"no regions; refer to the whole material with [[<handle>]] and describe "
-                f"the part you mean in words."
+                f"the part you mean in words.",
+                "placeholder_names_region",
             )
         if token in owner:
             continue
@@ -573,7 +587,7 @@ def _validate_video_refs(req: Any) -> None:
             continue
         frame = next((slot for slot in _FRAME_SLOTS if getattr(req, slot, None) == token), None)
         if frame:
-            raise ValueError(frame_placeholder_message(token, frame))
+            raise LocalValueError(frame_placeholder_message(token, frame), "placeholder_names_frame", slot=Term(frame))
         if token not in unresolved:
             unresolved.append(token)
     if unresolved:
@@ -593,12 +607,13 @@ def _validate_video_refs(req: Any) -> None:
             "resolve; give each reference a handle in the list that pairs with its slot "
             "(same order, same length) and write [[<handle>]]."
         )
-        raise ValueError(
+        raise LocalValueError(
             f"{subject} in image_refs / video_refs / audio_refs — {hint} A material a "
             f"placeholder names must also be passed in the reference_images / "
             f"reference_videos / reference_audios list for its kind: naming it in the "
             f"prompt alone does not pass it. An unresolved [[...]] would reach the model "
-            f"as literal text, so nothing was sent."
+            f"as literal text, so nothing was sent.",
+            "placeholder_unresolved", count=len(unresolved),
         )
     if deferred:
         req._deferred_frame_refs = deferred
@@ -912,8 +927,9 @@ class GenerateImageInput(BaseModel):
     @classmethod
     def _validate_n(cls, v: int) -> int:
         if not (1 <= v <= 15):
-            raise ValueError(
-                f"n={v} is out of range. Image group size must be between 1 and 15."
+            raise LocalValueError(
+                f"n={v} is out of range. Image group size must be between 1 and 15.",
+                "n_out_of_range", value=v,
             )
         return v
     quality_tier: ImageQualityTier = Field(
@@ -1065,9 +1081,10 @@ class GenerateVideoInput(BaseModel):
         # ceilings are enforced by each adapter's supports(), so model="auto" can
         # route around them instead of hard-failing here.
         if v is not None and v != -1 and not (2 <= v <= 30):
-            raise ValueError(
+            raise LocalValueError(
                 f"duration_seconds={v} is out of range. Use 2–30 seconds, or -1 for a "
-                f"model-chosen duration where supported by the selected model."
+                f"model-chosen duration where supported by the selected model.",
+                "duration_out_of_schema_range", value=v,
             )
         return v
     negative_prompt: Optional[str] = Field(

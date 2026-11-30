@@ -828,8 +828,20 @@ FastMCP 捕获异常后设置 `isError: true`，但 MCP 客户端是否将其内
 `[type=…, input_value=…, input_type=…]` 和 `For further information visit https://errors.pydantic.dev/…`：调用方通常是 LLM，
 链接它打不开，`input_value` 则把它刚写的参数（有时是几 KB 的 prompt）原样回显，两者都只会被当成建议去「处理」。两处出口：
 工具体内抛出的走 `tool_error_dict`（`error_type=invalid_params`）；FastMCP 在进入工具体**之前**做的入参校验（如 `RegionSpec`
-的 validator）不经过它，由 `server._CfdreamMCP.call_tool` 改写 `ToolError` 文案——仍是 `ToolError`、前缀不变，`isError` 语义不变。
+的 validator）不经过它，由 `server._CfdreamMCP.call_tool` 截住 `ToolError`，按 `tool_error_result` 返回与工具体内完全相同的
+错误信封（`content.error` + `invalid_params`、`isError=False`、`structuredContent.message_i18n`）——此前它是协议层 `isError`
+纯文本，没有 `error_type`，也没有给人看的译文（2026-11-30 起改变）。
 `validate_only` 预检与真实调用走同一条路径。测试：`tests/unit/test_validation_error_message.py`。
+
+**本地参数报错的人读文案**（`local_errors.py`，2026-11-30）。还没发往上游、由本服务自己拒绝的参数错误有两个读者：
+`content.message` 给 agent，写明参数和补救（`corrected_args`、句柄、换模型），保持不变；`structuredContent.message_i18n`
+（`{zh, en}`）给人，**只描述问题**，不含任何写给 agent 的补救话术。它不像上游报错那样事后按正则匹配
+（`error_normalization`），而是在抛出处声明 `code` + 参数、按目录渲染，所以改 agent 文案不会丢翻译。三种载体同一个
+`Issue`：`supports()` 返回的 `Reason`（`str` 子类，即 agent 文案本身）、schema 校验器抛的 `LocalValueError`
+（pydantic 把它留在 `ctx["error"]`）、router / 预检处设置的 `CFGPUError.issues`。pydantic 内置错误（缺参数、枚举、
+越界、类型）按 `type` 通用渲染。尚未编码的 adapter 专属 `supports()` 拒绝在 router / 预检处退化为
+`model_rejects_params`（「模型 X 不支持当前的参数组合」）：含糊，但绝不把 agent 话术给人看。`tool_error_result` 先用
+`issues`，没有时才走上游翻译表。测试：`tests/unit/test_local_errors.py`（目录中英占位符一致、不含 agent 机制词）。
 
 ### 工具结果的 artifact 标记
 

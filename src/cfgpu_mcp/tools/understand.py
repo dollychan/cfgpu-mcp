@@ -4,7 +4,7 @@ from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 
-from cfgpu_mcp.errors import tool_error_dict
+from cfgpu_mcp.errors import tool_error_result
 from cfgpu_mcp.service import vision as vision_service
 from cfgpu_mcp.tool_registry import AnalysisDepth, RegionSpec, reshape_vision_result, split_structured
 
@@ -44,7 +44,7 @@ def register(mcp: FastMCP) -> None:
                 validate_only=validate_only,
             )
         except Exception as e:
-            return tool_error_dict(e)
+            return tool_error_result(e)
         # Lean LLM-facing content: {id, model, message}. The chain-of-thought,
         # token usage, and echoed request payload are client-only — routed to
         # structuredContent so they never bloat (and get truncated out of) the

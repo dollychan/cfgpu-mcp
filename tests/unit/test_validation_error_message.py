@@ -9,8 +9,9 @@ field path and the message say what to fix.
 
 from __future__ import annotations
 
+import json
+
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ValidationError, field_validator
 
 from cfgpu_mcp import server
@@ -55,9 +56,9 @@ async def test_argument_validation_on_a_validate_only_call_has_no_pydantic_link(
     """FastMCP validates the arguments before the tool body runs, so ``tool_error_dict``
     never sees this one; the server hook has to clean it up instead."""
     args = {"prompt": "x", "images": ["https://e/a.png"], "regions": [{"image_index": -1, "box": [0, 0, 1, 1]}], "validate_only": True}
-    with pytest.raises(ToolError) as info:
-        await server.mcp.call_tool("understand_vision", args)
-    message = str(info.value)
+    wire = await server.mcp.call_tool("understand_vision", args)
+    result = json.loads(wire.content[0].text)
+    assert result["error"] is True and result["error_type"] == "invalid_params"
+    message = result["message"]
     assert "errors.pydantic.dev" not in message and "input_value" not in message
     assert "regions.0.image_index" in message and "image_index=-1 must be >= 0" in message
-    assert message.startswith("Error executing tool understand_vision:")
