@@ -155,3 +155,70 @@ async def test_billed_submission_sends_no_leftover(registry):
 
     assert sent and not set(LEFTOVERS) & set(sent[0])
     assert sent[0].get("seed") == 7
+
+
+# ── The other half: an "on" switch on a model without the feature is refused ──────────
+#
+# Production 2026-11-30: cf-image-2 + model_specific.layer_decomposition=true passed the
+# preflight, was approved and billed. Only the Seedream adapter ever looked at the switch;
+# every other adapter forwards model_specific verbatim and the upstream ignored it.
+
+#: Image models holding neither layer_decomposition nor a transparent-background task.
+_NO_FEATURE_MODELS = ["cf-image-2", "cf-banana-2", "cf-banana-pro", "wan2.7-image", "doubao-seedream-4-0"]
+
+
+@pytest.mark.parametrize("name", _NO_FEATURE_MODELS)
+def test_layer_decomposition_on_is_refused_without_the_task(registry, name):
+    adapter = _adapter(registry, name)
+    assert "layer_decomposition" not in adapter.tasks
+    req = GenerateImageInput(
+        prompt="分解图层", model=name, reference_images=["https://x/a.png"],
+        model_specific={"size": "auto", "layer_decomposition": True},
+    )
+    ok, reason = adapter.supports(req)
+    assert ok is False
+    assert "layer_decomposition" in reason
+    # The person-facing message_i18n is rendered from this code, not from the agent text.
+    assert reason.issue.code == "layer_decomposition_unsupported"
+
+
+@pytest.mark.parametrize("name", _NO_FEATURE_MODELS)
+def test_transparent_background_is_refused_without_the_task(registry, name):
+    adapter = _adapter(registry, name)
+    req = GenerateImageInput(prompt="x", model=name, model_specific={"background": "transparent"})
+    ok, reason = adapter.supports(req)
+    assert ok is False
+    assert "background" in reason
+    # The base check runs before any adapter's own transparent refusal, for every adapter.
+    assert reason.issue.code == "transparent_background_unsupported"
+
+
+def test_the_production_call_is_refused_by_the_preflight_and_by_resolve(registry):
+    from cfgpu_mcp.errors import CFGPUError
+
+    req = GenerateImageInput(
+        prompt="分解图层", model="cf-image-2", reference_images=["https://x/a.png"],
+        model_specific={"size": "auto", "layer_decomposition": True},
+    )
+    router = ModelRouter(registry)
+    with pytest.raises(CFGPUError):
+        validate_request(router.resolve(req, for_validation=True), req)
+    with pytest.raises(CFGPUError):
+        router.resolve(req)
+
+
+def test_auto_routes_layer_decomposition_to_a_model_with_the_task(registry):
+    req = GenerateImageInput(
+        prompt="", model="auto", reference_images=["https://x/a.png"],
+        model_specific={"layer_decomposition": True},
+    )
+    assert "layer_decomposition" in ModelRouter(registry).resolve(req).tasks
+
+
+def test_a_model_with_the_task_still_accepts_the_on_switch(registry):
+    adapter = _adapter(registry, SEEDREAM_PRO)
+    req = GenerateImageInput(
+        prompt="", model=SEEDREAM_PRO, reference_images=["https://x/a.png"],
+        model_specific={"layer_decomposition": True},
+    )
+    assert adapter.supports(req) == (True, "")

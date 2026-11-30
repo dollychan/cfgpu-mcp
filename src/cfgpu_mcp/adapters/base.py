@@ -295,13 +295,19 @@ def _nearest_ratio(ratio: str, supported: tuple[str, ...]) -> str:
 #: dropped, not refused: forwarding it gets a free-form passthrough model an upstream
 #: 400 for an unknown field, and refusing it fails a call whose request is fully
 #: honoured without it. The "on" values are never dropped; they stay a real request
-#: and are refused where they always were (``supports()``).
+#: and are refused by the base ``supports()`` (``feature_switch_refusal``).
 _FEATURE_SWITCHES: dict[str, tuple[frozenset[str], frozenset[Any]]] = {
     "layer_decomposition": (frozenset({"layer_decomposition"}), frozenset({False, None, "off", "false"})),
     "background": (
         frozenset({"transparent_output", "transparent_source_edit"}),
         frozenset({None, False, "off", "none", "opaque", "auto"}),
     ),
+}
+
+#: ``local_errors.CATALOG`` code for refusing each switch's on position.
+_FEATURE_SWITCH_CODES = {
+    "layer_decomposition": "layer_decomposition_unsupported",
+    "background": "transparent_background_unsupported",
 }
 
 
@@ -313,6 +319,34 @@ def _is_off(value: Any, off_values: frozenset[Any]) -> bool:
     if value is None or isinstance(value, bool):
         return value in off_values
     return False
+
+
+def feature_switch_refusal(adapter: Any, req: Any) -> "Reason | None":
+    """Why *adapter* cannot honour an on-position feature switch in *req*, or ``None``.
+
+    The other half of ``drop_inert_feature_switches``: a switch *on* asks for a feature,
+    so a model without the gating task must refuse it rather than forward it. Most
+    adapters pass ``model_specific`` through verbatim and no upstream reports an unknown
+    field, so before this check the call was billed and came back as an ordinary image
+    (production 2026-11-30: cf-image-2 + ``layer_decomposition=true``). Checked in the
+    base ``supports()``, so it covers every adapter and ``model="auto"`` routes to one
+    holding the task. Conditions on a model that *does* hold the task (Seedream's
+    one-reference rule, PNG output) stay in those adapters.
+    """
+    extra = getattr(req, "model_specific", None)
+    if not isinstance(extra, dict) or not extra:
+        return None
+    tasks = set(getattr(adapter, "tasks", None) or ())
+    for key, (gating_tasks, off_values) in _FEATURE_SWITCHES.items():
+        if key not in extra or gating_tasks & tasks or _is_off(extra[key], off_values):
+            continue
+        return Reason(
+            f"{adapter.model_name} does not support model_specific.{key}={extra[key]!r}: "
+            f"use a model whose tasks include {' or '.join(sorted(gating_tasks))}, "
+            "or drop the key",
+            _FEATURE_SWITCH_CODES[key], model=adapter.model_name,
+        )
+    return None
 
 
 def drop_inert_feature_switches(adapter: Any, req: Any) -> Any:
@@ -602,6 +636,10 @@ class ModelAdapter(ABC):
                     f"{self.model_name} is a {self.task_type} model, not a {tt} model",
                     "wrong_task_type", model=self.model_name, model_type=Term(self.task_type), task_type=Term(tt),
                 )
+        if isinstance(req, GenerateImageInput):
+            refusal = feature_switch_refusal(self, req)
+            if refusal:
+                return False, refusal
         # Regions are checked here, for every adapter, rather than in the two adapters
         # that accept them — the gate exists precisely for the models that do *not*, and
         # one left unguarded silently drops the coordinates and bills for the wrong

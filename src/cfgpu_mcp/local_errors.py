@@ -189,6 +189,8 @@ CATALOG: dict[str, tuple[str, str]] = {
     # regions
     "region_edit_unsupported": ("模型 {model} 不支持按标注区域编辑图片。", "Model {model} cannot edit an image by marked regions."),
     "region_understanding_unsupported": ("模型 {model} 不支持按标注区域理解图片。", "Model {model} cannot read an image by marked regions."),
+    "layer_decomposition_unsupported": ("模型 {model} 不支持图层分解。", "Model {model} cannot split an image into layers."),
+    "transparent_background_unsupported": ("模型 {model} 不支持透明背景。", "Model {model} cannot produce a transparent background."),
     "regions_too_many": (
         "模型 {model} 每张图片最多接受 {max} 个标注区域，第 {image} 张图片上有 {value} 个。",
         "Model {model} accepts at most {max} marked regions per image; image {image} has {value}.",
