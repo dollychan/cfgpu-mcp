@@ -7,6 +7,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
+from cfgpu_mcp.adapters.base import drop_inert_feature_switches
 from cfgpu_mcp.adapters.prompt_render import RenderOutcome, render_for
 from cfgpu_mcp.client.cfgpu_client import CFGPUClient
 from cfgpu_mcp.client.repository import TaskRepository
@@ -677,6 +678,9 @@ def validate_request(
     Raises whatever ``build_payload`` raises, unchanged; the service layer stamps
     ``model_id`` / ``request_id`` onto it exactly as it does for the billed path.
     """
+    # Silently, not as a correction: the billed path drops the same switches itself
+    # (create()), so a caller that never merges corrected_args sends the same request.
+    req = drop_inert_feature_switches(adapter, req)
     adapter_corrections = adapter.validation_corrections(req)
     effective_req = req.model_copy(update=adapter_corrections) if adapter_corrections else req
     ok, reason = adapter.supports(effective_req)
@@ -776,6 +780,10 @@ class TaskManager:
         existing row is returned and no second POST is sent, which is what keeps a
         replayed tool call from being billed twice. See request-id-durability.md.
         """
+        # Off-position switches this model has no feature for (base._FEATURE_SWITCHES).
+        # Here and not only in the preflight: an approved HIL call is never preflighted
+        # again, and the card may have changed its model.
+        req = drop_inert_feature_switches(adapter, req)
         # Placeholders resolve before the row is written: an unresolved one raises here,
         # with nothing inserted and nothing sent.
         rendered = render_for(adapter, req)

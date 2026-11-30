@@ -4,6 +4,7 @@ import logging
 import unicodedata
 from typing import TYPE_CHECKING
 
+from cfgpu_mcp.adapters.base import drop_inert_feature_switches
 from cfgpu_mcp.adapters.registry import AdapterRegistry
 from cfgpu_mcp.errors import CFGPUError
 from cfgpu_mcp.tool_registry import (
@@ -147,7 +148,7 @@ class ModelRouter:
         # invalid request unless the caller merges the returned corrected_args.
         if for_validation:
             return adapter
-        ok, reason = adapter.supports(req)
+        ok, reason = adapter.supports(drop_inert_feature_switches(adapter, req))
         if not ok:
             # A supports() reason names the parameter and the fix; the generic
             # "or pick another model" tail would only pull the caller off it.
@@ -198,17 +199,21 @@ class ModelRouter:
         scored: list[tuple[int, "ModelAdapter"]] = []
         corrected: list[tuple[int, "ModelAdapter"]] = []
         for adapter in candidates:
-            if adapter.supports(req)[0]:
-                scored.append((self._score(adapter, req), adapter))
+            # Each candidate is judged on the request it would actually be sent
+            # (create() drops the same switches), so a leftover switch for a feature
+            # this model lacks cannot rule it out.
+            candidate_req = drop_inert_feature_switches(adapter, req)
+            if adapter.supports(candidate_req)[0]:
+                scored.append((self._score(adapter, candidate_req), adapter))
             elif for_validation:
                 # validate_only may route to a model that needs a correction (a lower
                 # resolution, the nearest ratio) — but only when no model takes the
                 # request as written. Otherwise the preflight rewrites the caller's
                 # values while another model would have honoured them, and the billed
                 # call without corrected_args picks that other model.
-                corrections = adapter.validation_corrections(req)
+                corrections = adapter.validation_corrections(candidate_req)
                 if corrections:
-                    candidate_req = req.model_copy(update=corrections)
+                    candidate_req = candidate_req.model_copy(update=corrections)
                     if adapter.supports(candidate_req)[0]:
                         corrected.append((self._score(adapter, candidate_req), adapter))
         if not scored:

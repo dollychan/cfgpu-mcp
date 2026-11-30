@@ -286,6 +286,58 @@ def _nearest_ratio(ratio: str, supported: tuple[str, ...]) -> str:
     return min(supported, key=lambda r: (abs(value(r) - target), (value(r) >= 0) != (target >= 0)))
 
 
+#: ``model_specific`` feature switches whose "on" position *is* a canonical task, keyed
+#: by switch name: ``(tasks that switch it on, values that mean off)``. A model holding
+#: none of those tasks has no such feature, so the switch in an off position asks it
+#: for nothing — it is a leftover, typically from an approval card whose model was
+#: changed after the arguments were written for another one. Such a leftover is
+#: dropped, not refused: forwarding it gets a free-form passthrough model an upstream
+#: 400 for an unknown field, and refusing it fails a call whose request is fully
+#: honoured without it. The "on" values are never dropped; they stay a real request
+#: and are refused where they always were (``supports()``).
+_FEATURE_SWITCHES: dict[str, tuple[frozenset[str], frozenset[Any]]] = {
+    "layer_decomposition": (frozenset({"layer_decomposition"}), frozenset({False, None, "off", "false"})),
+    "background": (
+        frozenset({"transparent_output", "transparent_source_edit"}),
+        frozenset({None, False, "off", "none", "opaque", "auto"}),
+    ),
+}
+
+
+def _is_off(value: Any, off_values: frozenset[Any]) -> bool:
+    # `0 == False` and `hash(0) == hash(False)`: compare by type so a stray 0 is not
+    # mistaken for the off position of a boolean switch.
+    if isinstance(value, str):
+        return value.strip().lower() in off_values
+    if value is None or isinstance(value, bool):
+        return value in off_values
+    return False
+
+
+def drop_inert_feature_switches(adapter: Any, req: Any) -> Any:
+    """*req* without the off-position feature switches *adapter* has no feature for.
+
+    Returns *req* itself when nothing is dropped, so the common path allocates nothing.
+    Applied on every path that judges or sends a request — routing (``router``), the
+    preflight and the billed submission (``task_manager``) — so the three never
+    disagree about what the model was asked. A free function rather than a method:
+    it must also accept the test doubles that stand in for an adapter.
+    """
+    extra = getattr(req, "model_specific", None)
+    if not isinstance(extra, dict) or not extra:
+        return req
+    tasks = set(getattr(adapter, "tasks", None) or ())
+    dropped = [
+        key
+        for key, (gating_tasks, off_values) in _FEATURE_SWITCHES.items()
+        if key in extra and not (gating_tasks & tasks) and _is_off(extra[key], off_values)
+    ]
+    if not dropped:
+        return req
+    kept = {k: v for k, v in extra.items() if k not in dropped}
+    return req.model_copy(update={"model_specific": kept or None})
+
+
 class ModelAdapter(ABC):
     # Subclasses must declare these as class attributes
     adapter_id: str
