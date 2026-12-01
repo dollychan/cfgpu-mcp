@@ -1126,7 +1126,9 @@ done
 > - **可灵**：从顶层 `"seconds": "5"` / `"size": "1920x1080"` 组装出 `{"duration": 5, "sr": 1080, "ratio": "16:9"}`。`duration` 转为数字（视频编辑任务时长跟随源视频、响应无 `seconds`，则退回 `taskResult.videos[0].duration`），`sr` 取**短边**（分辨率档位按短边划分，竖屏 1080x1920 与横屏 1920x1080 同档），`ratio` 由 `size` 反查得出（可灵只回传像素 `size`，不回传 `ratio`）。
 > - **Grok**：从 `data.videoLength` / `data.resolutionName` / `data.aspectRatio` 组装出 `{"duration": 10, "sr": 720, "ratio": "16:9"}`。`duration` 取 `videoLength`（字符串形式转为数字），`sr` 由分辨率档位名解析（`"720p"` → `720`），后两者响应常为 `null`，此时对应项为 `null`（结果顶层的 `aspect_ratio` 另有兜底，退回本次请求值）。
 
-> **视觉理解（`understand_vision`）的返回结构不同**：它返回的是文本而非媒体，沿用 chat-completion 结构 —— 结果顶层为 `id`（响应 id `chatcmpl-...`）、`model`（实际模型）、`message`（assistant 消息：`{role, content}`，回答在 `content`；Thinking 模型额外带 `reasoning_content` 推理过程）、`payload`（真实 API 请求体）。`return_metadata=True` 时追加 `usage`（token 用量）。没有 `urls` / `expires_at` / `task_id`，因此也不带 `artifact` 标记。
+> **视觉理解（`understand_vision`）的返回结构不同**：它返回的是文本而非媒体，沿用 chat-completion 结构 —— 结果顶层为 `id`（响应 id `chatcmpl-...`）、`model`（实际模型）、`message`（assistant 消息：`{role, content}`，回答在 `content`；Thinking 模型额外带 `reasoning_content` 推理过程）、`payload`（真实 API 请求体）、`references`（本次分析的素材，见下）。`return_metadata=True` 时追加 `usage`（token 用量）。没有 `urls` / `expires_at` / `task_id`，因此也不带 `artifact` 标记。
+>
+> `references` 是被分析素材的统一清单，与模型无关，免得客户端按各模型的 `payload` 结构去翻：`[{slot, index, role, url, ref?}]`，先 `images` 后 `video`、槽内按传入顺序、不去重（`images` 的 `index + 1` 即提示词里的「图N」）。`url` 是**原样回显**的入参值（含签名 query，可按字符串相等对回）；`ref` 是该项在 `image_refs` 中的句柄，非空才出现（`video` 没有句柄表，故无 `ref`）。`regions` 不列入（它是图上的框，经 `image_index` 已可定位）。MCP 工具把它放进 `structuredContent`，不进模型上下文；预检（`validate_only`）和错误结果不带它。
 >
 > ```json
 > {
@@ -1142,7 +1144,10 @@ done
 >     "completion_tokens_details": {"text_tokens": 419, "reasoning_tokens": 376},
 >     "prompt_tokens_details": {"text_tokens": 25, "video_tokens": 7724}
 >   },
->   "payload": { "model": "qwen3.6-plus", "messages": [ ... ], "stream": false }
+>   "payload": { "model": "qwen3.6-plus", "messages": [ ... ], "stream": false },
+>   "references": [
+>     { "slot": "video", "index": 0, "role": "video", "url": "https://.../clip.mp4" }
+>   ]
 > }
 > ```
 

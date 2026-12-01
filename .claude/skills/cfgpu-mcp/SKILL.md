@@ -82,7 +82,7 @@ Give the user the `urls`. **Warn that links expire (~24 h) — download promptly
 { "id": "chatcmpl-...", "model": "qwen3.6-plus", "message": "the answer text" }
 ```
 
-The answer is the top-level `message` string. For Thinking models the chain-of-thought (`reasoning_content`) and `usage` go to `structuredContent`. There are no `urls`.
+The answer is the top-level `message` string. For Thinking models the chain-of-thought (`reasoning_content`) and `usage` go to `structuredContent`, as does `references` (the analysed images/video as `[{slot, index, role, url, ref?}]`, for the client to display). There are no `urls`.
 
 ### Async workflow
 

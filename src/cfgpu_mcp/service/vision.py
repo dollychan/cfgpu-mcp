@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from cfgpu_mcp.adapters.prompt_render import with_prompt_note
 from cfgpu_mcp.errors import CFGPUError
-from cfgpu_mcp.tool_registry import RegionSpec, UnderstandVisionInput
+from cfgpu_mcp.tool_registry import RegionSpec, UnderstandVisionInput, media_references
 
 
 @with_prompt_note
@@ -93,6 +93,11 @@ async def understand_vision(
         "model": result.get("model"),
         "message": result.get("message"),
         "payload": payload,
+        # The materials analysed, in one model-independent shape (slot order, then item
+        # order) so a host can show them without walking each model's `payload`. Built
+        # from the validated request, which is exactly what reached `build_payload`.
+        # Client-only: the MCP tool routes it to structuredContent.
+        "references": media_references("understand_vision", req),
     }
     if return_metadata:
         out["usage"] = result.get("usage")
