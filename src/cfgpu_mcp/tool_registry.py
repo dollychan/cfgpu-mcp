@@ -1972,11 +1972,11 @@ _FILE_ROLES = ("image", "video", "audio")
 def media_references(tool_name: str, req: BaseModel) -> list[dict]:
     """The materials a call was given, one entry per item, in slot order then item order.
 
-    ``[{slot, index, role, url, ref?}]`` — built from the validated request through the
+    ``[{slot, index, role, ref, id?}]`` — built from the validated request through the
     ``x-cfgpu-media`` inventory, so it reads the same way for every model instead of
-    being dug out of each model's own ``payload`` shape. ``url`` is the value exactly as
+    being dug out of each model's own ``payload`` shape. ``ref`` is the value exactly as
     it was passed (a host may join it back by string equality, so it is never
-    normalised); ``ref`` is that item's entry in the slot's sibling handle list, present
+    normalised); ``id`` is that item's entry in the slot's sibling handle list, present
     only when non-empty. Only file slots are listed — a region is a box on an image,
     already reachable through its ``image_index``. Items are not de-duplicated, so
     ``index`` always lines up with the slot (for ``images``, the ordinal 图N is
@@ -1992,9 +1992,9 @@ def media_references(tool_name: str, req: BaseModel) -> list[dict]:
         items = value if isinstance(value, list) else [value]
         handles = getattr(req, spec["refs"], None) if spec.get("refs") else None
         for i, url in enumerate(items):
-            entry = {"slot": slot, "index": i, "role": spec["role"], "url": url}
+            entry = {"slot": slot, "index": i, "role": spec["role"], "ref": url}
             if handles and i < len(handles) and handles[i]:
-                entry["ref"] = handles[i]
+                entry["id"] = handles[i]
             out.append(entry)
     return out
 

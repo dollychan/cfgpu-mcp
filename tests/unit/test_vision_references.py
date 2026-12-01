@@ -34,18 +34,18 @@ def test_images_then_video_each_with_its_slot_index_and_role():
         video=_VIDEO,
     )
     assert media_references("understand_vision", req) == [
-        {"slot": "images", "index": 0, "role": "image", "url": _SIGNED, "ref": "m1"},
-        {"slot": "images", "index": 1, "role": "image", "url": "https://example.com/b.jpg", "ref": "m2"},
-        {"slot": "video", "index": 0, "role": "video", "url": _VIDEO},
+        {"slot": "images", "index": 0, "role": "image", "ref": _SIGNED, "id": "m1"},
+        {"slot": "images", "index": 1, "role": "image", "ref": "https://example.com/b.jpg", "id": "m2"},
+        {"slot": "video", "index": 0, "role": "video", "ref": _VIDEO},
     ]
 
 
-def test_an_unnamed_item_has_no_ref_and_duplicates_keep_their_index():
+def test_an_unnamed_item_has_no_id_and_duplicates_keep_their_index():
     req = UnderstandVisionInput(prompt="x", images=[_SIGNED, _SIGNED], image_refs=["", "m2"])
     refs = media_references("understand_vision", req)
     assert [r["index"] for r in refs] == [0, 1]
-    assert "ref" not in refs[0]
-    assert refs[1]["ref"] == "m2"
+    assert "id" not in refs[0]
+    assert refs[1]["id"] == "m2"
 
 
 def test_no_media_is_an_empty_list():
@@ -84,8 +84,8 @@ async def test_the_service_result_carries_references():
             prompt="描述", images=[_SIGNED], image_refs=["m1"], video=_VIDEO
         )
     assert result["references"] == [
-        {"slot": "images", "index": 0, "role": "image", "url": _SIGNED, "ref": "m1"},
-        {"slot": "video", "index": 0, "role": "video", "url": _VIDEO},
+        {"slot": "images", "index": 0, "role": "image", "ref": _SIGNED, "id": "m1"},
+        {"slot": "video", "index": 0, "role": "video", "ref": _VIDEO},
     ]
 
 
@@ -107,7 +107,7 @@ def _tool_fn():
 
 @pytest.mark.asyncio
 async def test_references_ride_structured_content_never_the_model_context():
-    references = [{"slot": "images", "index": 0, "role": "image", "url": _SIGNED}]
+    references = [{"slot": "images", "index": 0, "role": "image", "ref": _SIGNED}]
     service_result = {
         "id": "chatcmpl-1",
         "model": "qwen3.7-plus",

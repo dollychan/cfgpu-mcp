@@ -271,7 +271,7 @@ Seedream 功能开关、router 加分；其余 23 个（`video_edit`、`video_ex
 - **拒绝理由只用 `model_name`**：adapter 里 85 处 `f"{self.adapter_id} …"` 改为 `model_name`，`test_video_inputs.py` 枚举所有
   `adapter_id != model_name` 的视频模型的拒绝理由，断言既不含 `adapter_id` 也不含 `capabilit`。
 
-**四种 `task_type`**：`image` / `video` / `audio` 三类都是**媒体生成**（返回 `urls`），而 `understand`（视觉理解 / 图像推理 / 视频理解，如 Qwen3-VL）是**返回文本**的对话类任务——走 OpenAI 兼容的 `/model/v1/chat/completions`，结果落在 `NormalizedResult.message`（assistant 消息 `{role, content[, reasoning_content]}`，回答是 `content`、Thinking 模型的推理过程是 `reasoning_content`）与 `response_id`，`urls` 为空。其工具返回 chat-completion 结构 `{id, model, message, payload, references[, usage]}`（`references` 为被分析素材的统一清单 `[{slot, index, role, url, ref?}]`，MCP 下进 `structuredContent`）（`usage` 受 `return_metadata` 控制）。路由、`supports()`、`select_model()` 都按 `task_type` 隔离，understand 请求永远不会选中媒体模型，反之亦然。
+**四种 `task_type`**：`image` / `video` / `audio` 三类都是**媒体生成**（返回 `urls`），而 `understand`（视觉理解 / 图像推理 / 视频理解，如 Qwen3-VL）是**返回文本**的对话类任务——走 OpenAI 兼容的 `/model/v1/chat/completions`，结果落在 `NormalizedResult.message`（assistant 消息 `{role, content[, reasoning_content]}`，回答是 `content`、Thinking 模型的推理过程是 `reasoning_content`）与 `response_id`，`urls` 为空。其工具返回 chat-completion 结构 `{id, model, message, payload, references[, usage]}`（`references` 为被分析素材的统一清单 `[{slot, index, role, ref, id?}]`，MCP 下进 `structuredContent`）（`usage` 受 `return_metadata` 控制）。路由、`supports()`、`select_model()` 都按 `task_type` 隔离，understand 请求永远不会选中媒体模型，反之亦然。
 
 ### 3.2 同步模型 vs 异步模型
 
