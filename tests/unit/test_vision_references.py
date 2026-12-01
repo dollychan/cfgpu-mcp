@@ -34,9 +34,9 @@ def test_images_then_video_each_with_its_slot_index_and_role():
         video=_VIDEO,
     )
     assert media_references("understand_vision", req) == [
-        {"slot": "images", "index": 0, "role": "image", "ref": _SIGNED, "id": "m1"},
-        {"slot": "images", "index": 1, "role": "image", "ref": "https://example.com/b.jpg", "id": "m2"},
-        {"slot": "video", "index": 0, "role": "video", "ref": _VIDEO},
+        {"slot": "images", "index": 0, "kind": "image", "ref": _SIGNED, "id": "m1"},
+        {"slot": "images", "index": 1, "kind": "image", "ref": "https://example.com/b.jpg", "id": "m2"},
+        {"slot": "video", "index": 0, "kind": "video", "ref": _VIDEO},
     ]
 
 
@@ -84,8 +84,8 @@ async def test_the_service_result_carries_references():
             prompt="描述", images=[_SIGNED], image_refs=["m1"], video=_VIDEO
         )
     assert result["references"] == [
-        {"slot": "images", "index": 0, "role": "image", "ref": _SIGNED, "id": "m1"},
-        {"slot": "video", "index": 0, "role": "video", "ref": _VIDEO},
+        {"slot": "images", "index": 0, "kind": "image", "ref": _SIGNED, "id": "m1"},
+        {"slot": "video", "index": 0, "kind": "video", "ref": _VIDEO},
     ]
 
 
@@ -107,7 +107,7 @@ def _tool_fn():
 
 @pytest.mark.asyncio
 async def test_references_ride_structured_content_never_the_model_context():
-    references = [{"slot": "images", "index": 0, "role": "image", "ref": _SIGNED}]
+    references = [{"slot": "images", "index": 0, "kind": "image", "ref": _SIGNED}]
     service_result = {
         "id": "chatcmpl-1",
         "model": "qwen3.7-plus",
