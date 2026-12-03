@@ -746,9 +746,9 @@
       "note": "Unified tool schema from GenerateImageInput. Model not yet fixed; ranges are the union enum/limits of the unified schema, not a specific model. Once a model is chosen, switch to that model's entry for the real per-model ranges.",
       "args": {
         "prompt": { "type": "text", "writable": "true" },
-        "model": { "type": "enum", "options": ["auto", "cf-image-2", "cf-image-2.5-sunburst", "cf-image-2.5-flare", "cf-banana-pro", "cf-banana-2", "cf-banana-pro-official", "cf-banana-pro-premium", "doubao-seedream-5-0-flash", "doubao-seedream-5-0-lite", "doubao-seedream-5-0-pro", "wan2.7-image", "doubao-seedream-4-5", "doubao-seedream-4-0"], "default": "auto", "writable": "true" },
+        "model": { "type": "enum", "options": ["auto", "cf-image-2", "cf-image-2.5-sunburst", "cf-image-2.5-flare", "cf-banana-pro", "cf-banana-2", "cf-banana-pro-official", "cf-banana-pro-premium", "doubao-seedream-5-5", "doubao-seedream-5-0-flash", "doubao-seedream-5-0-lite", "doubao-seedream-5-0-pro", "wan2.7-image", "doubao-seedream-4-5", "doubao-seedream-4-0"], "default": "auto", "writable": "true" },
         "aspect_ratio": { "type": "enum", "options": ["1:1", "1:2", "1:3", "2:1", "2:3", "3:1", "3:2", "3:4", "4:3", "9:16", "9:21", "16:9", "21:9"], "default": "1:1", "writable": "true" },
-        "resolution": { "type": "enum", "options": ["1K", "1.5K", "2K", "3K", "4K"], "default": "2K", "writable": "true", "note": "union of every image model's tiers; Seedream 5.0 Pro / Flash each support 1K/1.5K/2K, 5-0-lite and 4.5 support 2K/3K/4K, and 4.0 supports 1K/2K/3K/4K. An unsupported tier is rejected, not silently downgraded" },
+        "resolution": { "type": "enum", "options": ["1K", "1.5K", "2K", "3K", "4K"], "default": "2K", "writable": "true", "note": "union of every image model's tiers; Seedream 5.5 / 5.0 Pro / Flash each support 1K/1.5K/2K, 5-0-lite and 4.5 support 2K/3K/4K, and 4.0 supports 1K/2K/3K/4K. An unsupported tier is rejected, not silently downgraded" },
         "reference_images": { "type": "url_array", "writable": "true" },
         "regions": { "type": "object_array", "writable": "false", "note": "user-drawn regions [{image_index, box:[x1,y1,x2,y2] normalised to [0,1], label?, note?, image_size?}]. Not hand-editable: a box comes from what the user marked on the canvas, and a typed-in coordinate is exactly the transcription this parameter exists to avoid. Only models with the region_edit capability accept it; passing it to another model is a hard error, never a silent whole-image edit" },
         "image_refs": { "type": "string_array", "writable": "false", "note": "one caller handle per image, same order and length as reference_images; resolves [[handle]] placeholders in prompt so the caller never hard-codes an image ordinal. Never sent upstream" },
@@ -765,7 +765,7 @@
       "adapterId": "wan-2-7-image",
       "modelId": "wan2.7-image",
       "modelName": "wan2.7-image",
-      "sort": 9,
+      "sort": 10,
       "displayName": "Wan 2.7 Image",
       "note": "万相2.7图像生成与编辑",
       "args": {
@@ -797,7 +797,7 @@
       "adapterId": "doubao-seedream-5-0-lite",
       "modelId": "doubao-seedream-5-0-260128",
       "modelName": "doubao-seedream-5-0-lite",
-      "sort": 7,
+      "sort": 8,
       "displayName": "Doubao Seedream 5.0 Lite",
       "note": "支持联网检索的图像创作模型",
       "args": {
@@ -824,7 +824,7 @@
       "adapterId": "doubao-seedream-5-0-pro",
       "modelId": "doubao-seedream-5-0-pro",
       "modelName": "doubao-seedream-5-0-pro",
-      "sort": 8,
+      "sort": 9,
       "displayName": "Doubao Seedream 5.0 Pro",
       "note": "高精度图像创作模型",
       "args": {
@@ -851,10 +851,45 @@
       }
     },
     {
+      "adapterId": "doubao-seedream-5-5",
+      "modelId": "Doubao-Seedream-5.5",
+      "modelName": "doubao-seedream-5-5",
+      "sort": 6,
+      "displayName": "Doubao Seedream 5.5",
+      "note": "字节图像创作模型，原生透明图输出，图层拆分最多 99 层",
+      "args": {
+        "prompt": { "type": "text", "writable": "true", "note": "required except when model_specific.layer_decomposition=true; besides Chinese and English, 14 more languages are supported" },
+        "model": { "type": "string", "value": "doubao-seedream-5-5", "writable": "false" },
+        "aspect_ratio": { "type": "enum", "options": ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"], "default": "1:1", "writable": "true", "note": "combined with resolution and emitted as an exact pixel pair (same table as Seedream 5.0 Pro)" },
+        "resolution": { "type": "enum", "options": ["1K", "1.5K", "2K"], "default": "2K", "writable": "true", "note": "3K / 4K are rejected, not silently downgraded; an explicit model_specific.size reaches up to 2880x2880 total pixels" },
+        "reference_images": { "type": "url_array", "maxItems": 10, "writable": "true", "note": "one image for image-to-image or layer decomposition; 2-10 for multi-image fusion; none needs an alpha channel for transparent output" },
+        "n": { "type": "integer", "min": 1, "max": 1, "default": 1, "writable": "true", "note": "single-image model; group generation is unsupported and n>1 is ignored" },
+        "watermark": { "type": "boolean", "default": false, "writable": "true" },
+        "wait": { "type": "boolean", "default": true, "writable": "false" },
+        "timeout": { "type": "integer", "writable": "false" },
+        "return_metadata": { "type": "boolean", "default": true, "writable": "false" },
+        "model_specific": {
+          "response_format": { "type": "enum", "options": ["url", "b64_json"], "default": "url" },
+          "output_format": { "type": "enum", "options": ["png", "jpeg"], "default": "png", "note": "with layer_decomposition it controls the base image only; layers are always PNG" },
+          "background": { "type": "enum", "options": ["auto", "transparent", "opaque"], "default": "auto", "note": "transparent = native RGBA output from text or from up to 10 references (no alpha needed); rejected with output_format=jpeg and with layer_decomposition" },
+          "layer_decomposition": { "type": "boolean", "default": false, "note": "requires exactly one reference_images item (png/jpeg); prompt may be empty. Returns a base image plus up to 99 transparent PNG layers as ordered urls" },
+          "layer_decomposition_options": {
+            "note": "only with layer_decomposition=true",
+            "max_images": { "type": "integer", "min": 2, "max": 100, "default": 30, "note": "total images including the base; larger means finer layers; IPM is pre-deducted by this value" },
+            "text_recognition": { "type": "boolean", "default": false, "note": "return rich-text OCR (text and style) for regular text layers" }
+          },
+          "size": { "type": "string", "note": "escape hatch: '1K' / '1.5K' / '2K' or WIDTHxHEIGHT with total pixels in [921600, 8294400] and ratio in [1/16, 16]; with layer_decomposition only 'auto' / '1K' / '1.5K' / '2K' (default auto)" },
+          "optimize_prompt_options": { "mode": { "type": "enum", "options": ["standard"], "default": "standard", "note": "Seedream 5.5 supports standard prompt optimization only" } },
+          "safety_identifier": { "type": "string", "note": "end-user identifier (hashed), at most 64 characters" },
+          "note": "does NOT support stream, group generation, regions or web_search; unknown keys are rejected"
+        }
+      }
+    },
+    {
       "adapterId": "doubao-seedream-5-0-flash",
       "modelId": "doubao-seedream-5-0-flash-260915",
       "modelName": "doubao-seedream-5-0-flash",
-      "sort": 6,
+      "sort": 7,
       "displayName": "Doubao Seedream 5.0 Flash",
       "note": "字节极速影像模型，秒级高效出图",
       "args": {
@@ -883,7 +918,7 @@
       "adapterId": "doubao-seedream-4-0",
       "modelId": "doubao-seedream-4-0-250828",
       "modelName": "doubao-seedream-4-0",
-      "sort": 11,
+      "sort": 12,
       "displayName": "Doubao Seedream 4.0",
       "note": "SOTA级多模态图像创作模型",
       "args": {
@@ -910,7 +945,7 @@
       "adapterId": "doubao-seedream-4-5",
       "modelId": "doubao-seedream-4-5-251128",
       "modelName": "doubao-seedream-4-5",
-      "sort": 10,
+      "sort": 11,
       "displayName": "Doubao Seedream 4.5",
       "note": "文生图图生图多模态模型",
       "args": {

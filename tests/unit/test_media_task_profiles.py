@@ -114,7 +114,7 @@ def test_transparent_background_was_renamed_and_fails_loudly():
         parse_tasks("m", "image", ["transparent_background"])
     with pytest.raises(ValueError):
         ListModelProfilesInput(required_tasks=["transparent_background"])
-    assert {"doubao-seedream-5-0-pro", "doubao-seedream-5-0-flash"} == {
+    assert {"doubao-seedream-5-0-pro", "doubao-seedream-5-0-flash", "doubao-seedream-5-5"} == {
         a.model_name for a in _registry().list_all() if "transparent_source_edit" in a.tasks
     }
 
@@ -252,13 +252,13 @@ async def test_transparent_output_search_returns_the_background_switch(_full_reg
 
     catalog = await model_service.list_model_profiles(required_tasks=["transparent_output"])
     rows = {m["model_id"]: m for m in catalog["models"]}
-    assert set(rows) == {"cf-image-2.5-sunburst", "cf-image-2.5-flare"}
+    assert set(rows) == {"cf-image-2.5-sunburst", "cf-image-2.5-flare", "doubao-seedream-5-5"}
     for row in rows.values():
         template = row["task_parameters"]["transparent_output"]["call_template"]
         assert template["model_specific"] == {"background": "transparent"}
 
 
-@pytest.mark.parametrize("model_id", ["cf-image-2.5-sunburst", "cf-image-2.5-flare"])
+@pytest.mark.parametrize("model_id", ["cf-image-2.5-sunburst", "cf-image-2.5-flare", "doubao-seedream-5-5"])
 @pytest.mark.parametrize("references", [[], ["https://example.com/cat.png"]])
 def test_transparent_output_template_passes_the_preflight_unchanged(model_id, references):
     from cfgpu_mcp.adapters.registry import AdapterRegistry

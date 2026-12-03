@@ -53,6 +53,48 @@ models:
         urls:
           description: "Ordered output URLs: base image first, followed by independently editable transparent layers."
           layer_limit: 16
+  doubao-seedream-5-5:
+    layer_decomposition:
+      call_template:
+        prompt: ""
+        n: 1
+        model_specific:
+          layer_decomposition: true
+          size: auto
+      requirements:
+        reference_images:
+          required: true
+          min_items: 1
+          max_items: 1
+        prompt:
+          required: true
+          allow_empty: true
+      supported_resolution: ["1K", "1.5K", "2K"]
+      size:
+        default: auto
+        accepted: ["auto", "1K", "1.5K", "2K"]
+        explicit_dimensions_supported: false
+      result:
+        urls:
+          description: "Ordered output URLs: base image first, followed by independently editable transparent layers."
+          layer_limit: 99
+      notes:
+        - "Optional model_specific.layer_decomposition_options: max_images (2-100, total images including the base; default 30, larger means finer layers) and text_recognition (boolean, rich-text OCR on regular text layers)."
+        - "Do not send model_specific.background with layer_decomposition; upstream rejects it."
+    transparent_output:
+      call_template:
+        n: 1
+        model_specific:
+          background: transparent
+      requirements:
+        reference_images:
+          required: false
+        prompt:
+          required: true
+          guidance: "Describe the foreground subject and its edges only; a described backdrop or scene is painted, not left transparent."
+      notes:
+        - "Works from text alone or with up to 10 reference_images; the references need no alpha channel."
+        - "Output is PNG by default; model_specific.output_format=jpeg with a transparent background is rejected."
 
   # Transparent-background output (2026-11-26). The switch is model_specific.background,
   # which no typed parameter carries, so without a template an agent filtering by task

@@ -1,0 +1,37 @@
+extends: doubao-seedream-5-0-pro
+card_base: ~
+
+adapter_id: doubao-seedream-5-5
+display_name: "Doubao Seedream 5.5"
+cfgpu_model_id: Doubao-Seedream-5.5
+model_name: doubao-seedream-5-5
+
+# Synchronous (inherited is_async: false): the POST response carries the image.
+#
+# Same single-image surface and 1K / 1.5K / 2K pixel tables as 5.0 Pro, with three
+# differences that change what the code gates allow (upstream reference, 2026-11-30):
+#   - no interactive / region editing (交互编辑 is listed for 5.0 Pro / Flash only), so
+#     region_edit is dropped and the inherited `regions` slot removed;
+#   - native RGBA output: background=transparent works from text alone and from up to
+#     10 references that need no alpha channel → transparent_output, in addition to
+#     editing a source that already has alpha (transparent_source_edit);
+#   - layer decomposition reaches 1 base + 99 layers and takes
+#     layer_decomposition_options {max_images, text_recognition}.
+# Like Pro / Flash it has no 组图 and no streaming; `n>1` is ignored (one image).
+tasks:
+  - text_to_image
+  - image_to_image
+  - multi_image_fusion
+  - layer_decomposition
+  - transparent_source_edit
+  - transparent_output
+
+inputs:
+  reference_images: {max: 10}
+  regions: null
+
+# cost_tier / speed_tier inherited from doubao-seedream-5-0-pro (2 / 3).
+
+# Pro's auto_priority (2) is Pro's own routing declaration — the image default. Not
+# inherited: making 5.5 the default is a separate decision.
+auto_priority: 0

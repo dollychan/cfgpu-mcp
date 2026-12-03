@@ -21,6 +21,7 @@
 | 图像 | `doubao-seedream-4-5` | Doubao Seedream 4.5 |
 | 图像 | `doubao-seedream-5-0-lite` | Doubao Seedream 5.0 lite |
 | 图像 | `doubao-seedream-5-0-flash` | Doubao Seedream 5.0 flash（2K，高速低成本） |
+| 图像 | `doubao-seedream-5-5` | Doubao Seedream 5.5（原生透明图输出，图层拆分最多 99 层） |
 | 图像 | `gpt-image-2` | GPT Image 2 |
 | 图像 | `cf-image-2.5-sunburst` | CF Image 2.5 Sunburst |
 | 图像 | `cf-image-2.5-flare` | CF Image 2.5 Flare |

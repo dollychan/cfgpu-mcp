@@ -1016,7 +1016,7 @@ cfgpu generate audio "处理危险" --model minimax-speech-2-8-hd \
 
 > **Seedream 系列与 `wan2.7-image` 是例外：档位在本地校验。** Seedream 5.0 Flash 按上游示例原样上行
 > `size: "2K"`；其余 Seedream 与 `wan2.7-image` 上行精确像素。各家族支持的档位不同
-> （`doubao-seedream-5-0-pro` 与 `5-0-flash`：1K/1.5K/2K；`5-0-lite` 与 `4.5`：2K/3K/4K；`4.0`：1K/2K/3K/4K），
+> （`doubao-seedream-5-5`、`5-0-pro` 与 `5-0-flash`：1K/1.5K/2K；`5-0-lite` 与 `4.5`：2K/3K/4K；`4.0`：1K/2K/3K/4K），
 > 超出的档位由 `supports()` 直接拒绝而不是静默降档——`validate_only` 会在 `corrected_args`
 > 里给出最接近的可用档位，`model="auto"` 则会绕开不支持该档的模型。adapter 把
 > （`resolution`, `aspect_ratio`）查成一个精确的 `宽x高` 送上游，因此 `aspect_ratio` 在

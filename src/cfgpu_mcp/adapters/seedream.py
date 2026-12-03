@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from cfgpu_mcp.adapters.base import (
     ModelAdapter,
@@ -38,6 +38,9 @@ if TYPE_CHECKING:
 #   Lite, 4.5  [3686400, 16777216]   → 2K / 3K / 4K     (1K is under the floor)
 #   4.0        [921600, 16777216]    → 1K / 2K / 3K / 4K
 #   Flash      [921600, 4624220]     → 1K / 1.5K / 2K (same output range as Pro)
+#   5.5        [921600, 8294400]     → 1K / 1.5K / 2K (Pro's tier tables; only an
+#                                      explicit model_specific.size reaches the
+#                                      higher ceiling)
 
 _RATIOS = ("1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9")
 
@@ -113,7 +116,7 @@ _GROUP_TOTAL_CAP = 15
 
 
 class _PromptOptimizeOptions(BaseModel):
-    """The only nested object accepted by Pro / Flash's model_specific schema."""
+    """Prompt optimisation, accepted by Pro / Flash / 5.5's model_specific schema."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -139,18 +142,46 @@ class _Seedream5ModelSpecific(BaseModel):
     # pixel dimensions documented by Seedream 5.0.
     size: str | None = None
     optimize_prompt_options: _PromptOptimizeOptions | None = None
+    # Documented for Pro / Flash / 5.5 alike: an end-user id (hashed), at most 64 chars.
+    safety_identifier: Annotated[str, StringConstraints(max_length=64)] | None = None
 
+
+class _LayerDecompositionOptions(BaseModel):
+    """Seedream 5.5's layer_decomposition_options (effective only with layer_decomposition)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    # Total images including the base. Upstream pre-deducts IPM by this value.
+    max_images: Annotated[int, Field(ge=2, le=100)] | None = None
+    text_recognition: bool | None = None
+
+
+class _Seedream55ModelSpecific(_Seedream5ModelSpecific):
+    """Seedream 5.5 adds background=auto (its default) and layer_decomposition_options."""
+
+    background: Literal["auto", "opaque", "transparent"] | None = None
+    layer_decomposition_options: _LayerDecompositionOptions | None = None
+
+
+_SEEDREAM_5_5 = "doubao-seedream-5-5"
 
 _STRICT_SEEDREAM_5_ADAPTERS = frozenset({
     "doubao-seedream-5-0-pro",
     "doubao-seedream-5-0-flash",
+    _SEEDREAM_5_5,
 })
+
+#: Models whose prompt optimisation has no `fast` mode.
+_STANDARD_OPTIMIZE_ONLY = frozenset({"doubao-seedream-5-0-flash", _SEEDREAM_5_5})
 
 _SEEDREAM_5_SIZE_PRESETS = frozenset({"1K", "1.5K", "2K"})
 _SEEDREAM_5_LAYER_SIZES = _SEEDREAM_5_SIZE_PRESETS | {"auto"}
 _SEEDREAM_5_EXPLICIT_SIZE = re.compile(r"^([1-9][0-9]*)x([1-9][0-9]*)$")
 _SEEDREAM_5_MIN_PIXELS = 1280 * 720
 _SEEDREAM_5_MAX_PIXELS = int(2048 * 2048 * 1.1025)
+#: 5.5's explicit-pixel ceiling, 2880x2880 (16:9 reaches 3840x2160). Its tier presets
+#: are still Pro's 1K / 1.5K / 2K tables.
+_SEEDREAM_5_5_MAX_PIXELS = 2880 * 2880
 _SEEDREAM_5_MIN_RATIO = 1 / 16
 _SEEDREAM_5_MAX_RATIO = 16
 
@@ -172,7 +203,8 @@ class SeedreamAdapter(ModelAdapter):
     """Python Adapter for Doubao Seedream (synchronous image models).
 
     Base for doubao-seedream-5-0-lite; also reused (via the `extends` chain) by the
-    4.0/4.5 variants, doubao-seedream-5-0-pro, and doubao-seedream-5-0-flash. The
+    4.0/4.5 variants, doubao-seedream-5-0-pro, doubao-seedream-5-0-flash and
+    doubao-seedream-5-5. The
     families differ in three ways that
     matter here — supported resolution tiers, the pixel table behind each tier, and
     whether 组图 (n>1) exists at all — so nearly every method branches on ``_family``.
@@ -182,10 +214,7 @@ class SeedreamAdapter(ModelAdapter):
 
     @property
     def _family(self) -> str:
-        if self.adapter_id in {
-            "doubao-seedream-5-0-pro",
-            "doubao-seedream-5-0-flash",
-        }:
+        if self.adapter_id in _STRICT_SEEDREAM_5_ADAPTERS:
             return "pro"
         if self.adapter_id == "doubao-seedream-4-0":
             return "4-0"
@@ -201,8 +230,12 @@ class SeedreamAdapter(ModelAdapter):
         """Return a stable, preflight-safe error for Seedream 5.0 private controls."""
         if self.adapter_id not in _STRICT_SEEDREAM_5_ADAPTERS:
             return None
+        schema = (
+            _Seedream55ModelSpecific if self.adapter_id == _SEEDREAM_5_5
+            else _Seedream5ModelSpecific
+        )
         try:
-            parsed = _Seedream5ModelSpecific.model_validate(req.model_specific or {})
+            parsed = schema.model_validate(req.model_specific or {})
         except ValidationError as exc:
             details = "; ".join(
                 f"model_specific.{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
@@ -210,13 +243,30 @@ class SeedreamAdapter(ModelAdapter):
             )
             return f"{self.model_name} has invalid model-specific parameters: {details}"
         if (
-            self.adapter_id == "doubao-seedream-5-0-flash"
+            self.adapter_id in _STANDARD_OPTIMIZE_ONLY
             and parsed.optimize_prompt_options is not None
             and parsed.optimize_prompt_options.mode != "standard"
         ):
             return (
-                "doubao-seedream-5-0-flash only supports "
+                f"{self.model_name} only supports "
                 "model_specific.optimize_prompt_options.mode='standard'"
+            )
+        if parsed.layer_decomposition and parsed.background is not None:
+            # Upstream: 图层拆分场景不支持传入 background，传入将报错 — any value.
+            return (
+                f"{self.model_name} layer_decomposition does not accept "
+                "model_specific.background; drop the key (layers are always "
+                "transparent PNG)"
+            )
+        if (
+            getattr(parsed, "layer_decomposition_options", None) is not None
+            and not parsed.layer_decomposition
+        ):
+            # Upstream ignores it outside layer mode; an option that reads as a
+            # request but does nothing is refused rather than forwarded.
+            return (
+                f"{self.model_name} model_specific.layer_decomposition_options only "
+                "applies with model_specific.layer_decomposition=true"
             )
         if parsed.size is not None:
             if parsed.layer_decomposition:
@@ -236,10 +286,14 @@ class SeedreamAdapter(ModelAdapter):
                 width, height = (int(value) for value in match.groups())
                 pixels = width * height
                 ratio = width / height
-                if not (_SEEDREAM_5_MIN_PIXELS <= pixels <= _SEEDREAM_5_MAX_PIXELS):
+                max_pixels = (
+                    _SEEDREAM_5_5_MAX_PIXELS if self.adapter_id == _SEEDREAM_5_5
+                    else _SEEDREAM_5_MAX_PIXELS
+                )
+                if not (_SEEDREAM_5_MIN_PIXELS <= pixels <= max_pixels):
                     return (
                         f"{self.model_name} explicit model_specific.size must contain "
-                        f"{_SEEDREAM_5_MIN_PIXELS}-{_SEEDREAM_5_MAX_PIXELS} pixels"
+                        f"{_SEEDREAM_5_MIN_PIXELS}-{max_pixels} pixels"
                     )
                 if not (_SEEDREAM_5_MIN_RATIO <= ratio <= _SEEDREAM_5_MAX_RATIO):
                     return (
@@ -311,7 +365,16 @@ class SeedreamAdapter(ModelAdapter):
 
         # Whether a source URL actually has an alpha channel cannot be established
         # locally; enforce the deterministic portions and let upstream inspect it.
-        if (req.model_specific or {}).get("background") == "transparent":
+        if (
+            (req.model_specific or {}).get("background") == "transparent"
+            and "transparent_output" in self.tasks
+        ):
+            # Native RGBA output (5.5): from text alone or from references that need no
+            # alpha; the reference ceiling is the inputs declaration. Only the format
+            # conflict is local.
+            if (req.model_specific or {}).get("output_format") == "jpeg":
+                return False, "transparent background requires PNG output, not jpeg"
+        elif (req.model_specific or {}).get("background") == "transparent":
             # Here background=transparent means transparent_source_edit: keep the alpha
             # of a source that already has one. A caller who wanted a new transparent
             # image is on the wrong model, so both refusals name where that is done.
