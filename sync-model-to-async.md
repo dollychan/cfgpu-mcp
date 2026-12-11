@@ -1,5 +1,11 @@
 # 同步模型异步化 — 实现设计
 
+> **状态（2026-12-11）**：本篇的目标（`wait=False` 对同步模型真正立即返回）已落地，但按
+> [`request-id-durability.md`](request-id-durability.md) D7 收窄：没有 `pending`/`running` 的新语义
+> （后台派发期间行就是 `dispatching`），没有 token 加密、`retry_count`、跨实例 reclaim——
+> reconciler 缩成只收敛不重发的清道夫（`task_sweeper.py`）。§5.1 的 `deferred` 开关对应
+> `config.yaml` 的 `dispatch.background`（默认开，仅 streamable-http）。下文 §5–§11 保留为历史设计。
+
 ## 1. 背景与问题
 
 ### 1.1 当前同步模型的执行方式

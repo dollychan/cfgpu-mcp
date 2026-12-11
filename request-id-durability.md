@@ -22,6 +22,14 @@
 连带定下**单一句柄**规则并把 §8.1 从「不加参数、改 docstring」改判为「改参数名」。详见 D13、
 §8.1、§11。
 
+**实现记录（2026-12-11，Phase 2 清道夫 + Phase 3 后台提交，现网 trace 触发）**：seedream 一次
+`generate_image(wait=false)` 在提交阶段阻塞 60s 被 host 取消；随后 `task_wait` 对 `dispatching` 的同步行
+立即返回（`wait()` 的同步早退），host 两轮即判超时；该行 16 分钟后仍是 `dispatching`——远超 120s 的
+请求上限，说明 shield 里的派发已经不在了，而 `_dispatch` 只记录它预料到的失败。落地三件事：
+`create(background=True)`（`dispatch.background`，仅 streamable-http）、`_dispatch_and_converge`
+（任何未预料的退出都按 CAS 收敛为 `submission_lost`）、`task_sweeper.py`（D7 原样：只收敛、不重发，
+无 token 持久化、无 reclaim）。`wait()` 对非终态同步行改为读库等待。见 CLAUDE.md「Sync vs. async models」。
+
 ---
 
 ## 1. 背景

@@ -117,7 +117,7 @@ async def generate_video(
     tm = TaskManager(client_for, repo)
 
     try:
-        task = await tm.create(adapter, req)
+        task = await tm.create(adapter, req, background=adapter.force_async or not wait)
     except CFGPUError as e:
         e.model_id = adapter.model_name
         e.request_id = request_id

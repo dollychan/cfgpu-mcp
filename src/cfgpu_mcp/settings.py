@@ -35,6 +35,28 @@ class HttpSettings:
 
 
 @dataclass
+class DispatchSettings:
+    """How submissions run inside a long-lived server (``dispatch:``; streamable-http only).
+
+    ``background`` lets a sync model's ``generate_*(wait=False)`` return as soon as its
+    row is ``dispatching`` while the POST runs on (sync-model-to-async.md). ``sweep`` runs
+    the stale-row sweeper (``task_sweeper.py``), which converges rows whose dispatch died
+    with its process; it never resends anything. ``drain_seconds`` is how long shutdown
+    waits for in-flight dispatches to write their rows before cancelling them.
+    """
+
+    background: bool = True
+    sweep: bool = True
+    sweep_interval: float = 30.0
+    #: Extra seconds past (request ceiling + write-back margin) before a ``dispatching``
+    #: row is declared lost — slack for clock skew between instances sharing the store.
+    sweep_margin: float = 60.0
+    #: A ``submitting`` row is milliseconds from ``dispatching``; this old, it never will be.
+    submitting_after: float = 60.0
+    drain_seconds: float = 30.0
+
+
+@dataclass
 class PublicHttpSettings:
     """Where template covers are publicly reachable (``public_http``).
 
@@ -89,6 +111,7 @@ class Settings:
     transport: str = "stdio"  # "stdio" | "streamable-http"
     http: HttpSettings = field(default_factory=HttpSettings)
     public_http: PublicHttpSettings = field(default_factory=PublicHttpSettings)
+    dispatch: DispatchSettings = field(default_factory=DispatchSettings)
     base_url: str = _DEFAULT_BASE_URL
     http_timeout: float = 120.0
     connect_timeout: float = 10.0
@@ -232,6 +255,19 @@ def load_settings() -> Settings:
             raise ValueError(f"public_http has unknown keys: {sorted(unknown)}")
         for key, value in public_http.items():
             setattr(s.public_http, key, value)
+
+        dispatch = data.get("dispatch") or {}
+        unknown = set(dispatch) - set(DispatchSettings.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"dispatch has unknown keys: {sorted(unknown)}")
+        for key, value in dispatch.items():
+            default = getattr(s.dispatch, key)
+            if isinstance(default, bool):
+                if not isinstance(value, bool):
+                    raise ValueError(f"dispatch.{key} must be true or false, got {value!r}")
+                setattr(s.dispatch, key, value)
+            else:
+                setattr(s.dispatch, key, parse_positive_float(str(value), default))
 
         api = data.get("cfgpu_api") or {}
         s.base_url = api.get("base_url", s.base_url)

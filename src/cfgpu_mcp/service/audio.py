@@ -72,7 +72,7 @@ async def generate_audio(
     tm = TaskManager(client_for, repo)
 
     try:
-        task = await tm.create(adapter, req)
+        task = await tm.create(adapter, req, background=not wait)
     except CFGPUError as e:
         e.model_id = adapter.model_name
         e.request_id = request_id

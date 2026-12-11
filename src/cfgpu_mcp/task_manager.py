@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 from cfgpu_mcp.adapters.base import drop_inert_feature_switches
 from cfgpu_mcp.local_errors import Issue, Term, refusal_issue
 from cfgpu_mcp.adapters.prompt_render import RenderOutcome, render_for
-from cfgpu_mcp.client.cfgpu_client import CFGPUClient
+from cfgpu_mcp.client.cfgpu_client import DEFAULT_HTTP_TIMEOUT, CFGPUClient
 from cfgpu_mcp.client.repository import TaskRepository
 from cfgpu_mcp.errors import CFGPUError
 from cfgpu_mcp.tool_registry import NormalizedResult
@@ -59,6 +59,76 @@ MAX_CONSECUTIVE_POLL_FAILURES = 5
 #: ``force_async: true``, because a blocked call holds a run slot, checkpoints nothing,
 #: and takes the whole super-step down with it if the process dies mid-wait.
 MAX_WAIT_SECONDS = 3600
+
+#: Seconds past the client's request ceiling (``CFGPUClient.request_timeout``) that a
+#: dispatch may still need to parse the response and write the row. A sync row that has
+#: been ``dispatching`` for longer than ceiling + this has no live dispatch behind it:
+#: ``wait()`` stops watching at that point and the sweeper converges the row.
+SYNC_WRITEBACK_GRACE_SECONDS = 60
+
+#: Dispatches running in this process, by task id. Every dispatch is registered here,
+#: inline or background, for three reasons: the event loop keeps only weak references to
+#: tasks, so a background dispatch nobody awaits needs a strong one; shutdown drains this
+#: set before it closes the HTTP clients and the repository (``drain_dispatches``); and
+#: the sweeper never touches a row whose dispatch is visibly alive here.
+_INFLIGHT: dict[str, asyncio.Task] = {}
+
+#: Whether ``create(..., background=True)`` may return before a sync model's POST.
+#: Off by default and switched on only by a long-lived server (``http_app``'s lifespan):
+#: a short-lived caller such as the CLI would exit with the POST still in flight, the
+#: charge incurred and the result lost.
+_background_dispatch = False
+
+
+def set_background_dispatch(enabled: bool) -> None:
+    """Allow (or forbid) sync-model submissions to return before their POST answers."""
+    global _background_dispatch
+    _background_dispatch = enabled
+
+
+def inflight_task_ids() -> frozenset[str]:
+    """Task ids whose dispatch is running in this process right now."""
+    return frozenset(_INFLIGHT)
+
+
+async def drain_dispatches(timeout: float) -> int:
+    """Give in-flight dispatches up to ``timeout`` seconds to write their rows.
+
+    Called on shutdown *before* the clients and the repository close: a dispatch
+    cut off there could no longer write anything, and its row would stay
+    ``dispatching`` until the sweeper reaches it. What does not finish in time is
+    cancelled, which makes ``_dispatch_and_converge`` record the row as lost while
+    the repository is still open. Returns how many were still running at the deadline.
+    """
+    pending = list(_INFLIGHT.values())
+    if not pending:
+        return 0
+    logger.info("关闭前等待 %d 个进行中的上游提交写回结果（至多 %.0fs）", len(pending), timeout)
+    _, still = await asyncio.wait(pending, timeout=timeout)
+    for task in still:
+        task.cancel()
+    if still:
+        # Let the cancelled ones run their converge-on-cancel write.
+        await asyncio.wait(still, timeout=5)
+    return len(still)
+
+
+def _log_background_outcome(task: asyncio.Task) -> None:
+    """Retrieve a background dispatch's exception so it is logged once, by us.
+
+    The row already carries the outcome (``_dispatch_and_converge``); this only keeps
+    asyncio from reporting "Task exception was never retrieved" and says which kind of
+    failure it was. Expected refusals are INFO, anything else WARNING with a trace.
+    """
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is None:
+        return
+    if isinstance(exc, CFGPUError):
+        logger.info("后台提交以失败结束（%s）：%s", exc.error_type, exc.user_message)
+    else:
+        logger.warning("后台提交异常结束", exc_info=exc)
 
 #: Resolves the client for a given adapter's upstream — see ``config.client_for``.
 ClientResolver = Callable[["ModelAdapter"], CFGPUClient]
@@ -762,8 +832,20 @@ class TaskManager:
         self,
         adapter: "ModelAdapter",
         req: "GenerateImageInput | GenerateVideoInput",
+        *,
+        background: bool = False,
     ) -> Task:
         """Submit a task, writing its row **before** the upstream POST.
+
+        ``background=True`` (the service layer passes ``not wait``) lets a **sync**
+        model's submission return as soon as the row is ``dispatching``, with the POST
+        still running in this process. A sync model's whole generation happens inside
+        that POST, so without this ``wait=False`` was a lie for it: the call held the
+        caller for the full 10–60s+ and a caller with its own short deadline gave up on a
+        submission that was going fine (sync-model-to-async.md §1.2). It applies only
+        when the server enabled it (``set_background_dispatch``) — an async model's POST
+        answers in seconds and keeps the inline path, and so does every short-lived
+        caller.
 
         The ordering is the feature, not an implementation detail. Billing happens
         inside that POST — 10 to 60 seconds for a synchronous model — and until this
@@ -807,14 +889,33 @@ class TaskManager:
 
         # The caller's cancellation must not take the write-back with it: by the time
         # the POST is in flight the charge is already incurred, so the only question
-        # left is whether the result is recorded or lost. shield() keeps the answer
-        # "recorded" — the caller's own await raises CancelledError immediately, as it
-        # should, while this half runs to the row update. It does not survive the
-        # process dying; nothing in-process can, which is what the Phase 2 sweeper is
-        # for.
-        return await asyncio.shield(
-            self._dispatch(task_id, adapter, req, payload, stored_payload)
+        # left is whether the result is recorded or lost. Running the dispatch as its
+        # own task keeps the answer "recorded" — the caller's own await raises
+        # CancelledError immediately, as it should, while the task runs to the row
+        # update. It does not survive the process dying; nothing in-process can, which
+        # is what the sweeper (task_sweeper.py) is for.
+        dispatch = asyncio.ensure_future(
+            self._dispatch_and_converge(task_id, adapter, req, payload, stored_payload)
         )
+        _INFLIGHT[task_id] = dispatch
+        dispatch.add_done_callback(
+            lambda t: _INFLIGHT.pop(task_id, None) if _INFLIGHT.get(task_id) is t else None
+        )
+
+        if background and _background_dispatch and not adapter.is_async:
+            # Nobody awaits this task, so nobody would see its exception: retrieve it
+            # here (the row already records the outcome; the log is for operators).
+            dispatch.add_done_callback(_log_background_outcome)
+            return Task(_now_row(
+                task_id, adapter.adapter_id, DISPATCHING, stored_payload,
+                model_used=adapter.model_name,
+            ))
+        try:
+            return await asyncio.shield(dispatch)
+        except asyncio.CancelledError:
+            # The caller is gone and will never see how the dispatch ends: log it.
+            dispatch.add_done_callback(_log_background_outcome)
+            raise
 
     async def _existing(self, task_id: str) -> Task:
         """The deduplicated arm of ``create``: this request_id has been submitted before.
@@ -871,6 +972,55 @@ class TaskManager:
         if not adapter.is_async:
             return await self._finish_sync(task_id, adapter, req, stored_payload, resp)
         return await self._finish_async(task_id, adapter, stored_payload, resp)
+
+    async def _dispatch_and_converge(
+        self,
+        task_id: str,
+        adapter: "ModelAdapter",
+        req: "GenerateImageInput | GenerateVideoInput",
+        payload: dict,
+        stored_payload: dict,
+    ) -> Task:
+        """``_dispatch``, guaranteed not to leave the row ``dispatching`` behind it.
+
+        ``_dispatch`` records the outcomes it anticipates — a refused or lost POST, a
+        sync answer with no artifact, an async answer with no task id. Anything else
+        that escapes it (an adapter's ``parse_response`` raising, a repository write
+        failing, cancellation at shutdown) used to leave the row ``dispatching``
+        forever, because nothing else ever writes to it: every reader then reports
+        "still in flight" for a dispatch that no longer exists. So the row is re-read
+        here and, if nothing has written a verdict yet, converged to
+        ``submission_lost`` — the result cannot be collected any other way.
+        """
+        try:
+            return await self._dispatch(task_id, adapter, req, payload, stored_payload)
+        except BaseException as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                reason = "服务在等待上游结果时停止，"
+            else:
+                reason = f"上游应答后处理结果时出错（{type(exc).__name__}: {str(exc)[:200]}），"
+            try:
+                await self._converge_lost(task_id, adapter, reason)
+            except Exception:  # noqa: BLE001 — the sweeper still covers this row
+                logger.exception("任务 %s 提交失败后无法回写状态，留给清扫器收敛", task_id)
+            raise
+
+    async def _converge_lost(self, task_id: str, adapter: "ModelAdapter", reason: str) -> bool:
+        """Mark a row still ``dispatching`` as ``failed``/``submission_lost``.
+
+        A no-op when a verdict was already written (``_record_submit_failure``,
+        ``_finish_sync``'s artifact guard, …): those know more than this does.
+        """
+        row = await self._repo.get_task(task_id)
+        if row is None or row["status"] != DISPATCHING:
+            return False
+        return await self._repo.fail_if_unchanged(
+            task_id,
+            status=DISPATCHING,
+            updated_at=row["updated_at"],
+            error=reason + _submission_lost_remedy(adapter),
+            payload={**row["payload"], _FAILURE_TYPE_KEY: "submission_lost"},
+        )
 
     async def _record_submit_failure(
         self,
@@ -1119,11 +1269,18 @@ class TaskManager:
         failure of the task and all of them have the same remedy: come back with
         ``task_status(task_id)``.
         """
-        # Synchronous model: already done
-        if not adapter.is_async:
+        # Synchronous model: done once its row says so. Not before — a replayed
+        # request_id, or a ``wait=False`` submission running in the background, hands
+        # back a row that is still ``dispatching``, and returning that at once made
+        # ``task_wait`` answer "not done" instantly, round after round, for a generation
+        # that was a few seconds from finishing.
+        if not adapter.is_async and task.status in _TERMINAL_STATUSES:
             return WaitOutcome(task)
 
-        requested = timeout if timeout is not None else adapter.estimate_poll_timeout(req)
+        if adapter.is_async:
+            requested = timeout if timeout is not None else adapter.estimate_poll_timeout(req)
+        else:
+            requested = timeout if timeout is not None else self._sync_wait_budget(adapter)
         # Clamped even when the caller named the number explicitly: a wait that
         # outlives the MCP client's own timeout cannot deliver its result, so
         # honouring a larger value would only convert a returnable answer into a
@@ -1135,9 +1292,14 @@ class TaskManager:
                 task.id, requested, effective_timeout,
             )
         poll_cfg = adapter.poll_config
-        interval = poll_cfg.base_interval if poll_cfg else 5.0
-        max_interval = poll_cfg.max_interval if poll_cfg else 20.0
-        backoff = poll_cfg.backoff_factor if poll_cfg else 1.3
+        if adapter.is_async:
+            interval = poll_cfg.base_interval if poll_cfg else 5.0
+            max_interval = poll_cfg.max_interval if poll_cfg else 20.0
+            backoff = poll_cfg.backoff_factor if poll_cfg else 1.3
+        else:
+            # Only the local row is read, never the upstream, so a short cadence is
+            # cheap and a finished image is not left waiting for a 20s poll interval.
+            interval, max_interval, backoff = 1.0, 5.0, 1.5
 
         start = time.monotonic()
         consecutive_failures = 0
@@ -1156,9 +1318,10 @@ class TaskManager:
                 )
                 return WaitOutcome(task)
 
-            if task.status in _PRE_UPSTREAM_STATUSES:
-                # No upstream id yet, so there is nothing to ask upstream about. The
-                # row is the only thing that can advance this — the submission may
+            if task.status in _PRE_UPSTREAM_STATUSES or not adapter.is_async:
+                # No upstream id yet (or, for a sync model, none ever: its result
+                # arrives in the POST answer), so there is nothing to ask upstream
+                # about. The row is the only thing that can advance this — the submission may
                 # still be in flight in this process (shielded past our caller's
                 # cancellation) or in another instance — so re-read it instead.
                 try:
@@ -1254,6 +1417,22 @@ class TaskManager:
         if task.status == "failed":
             raise task_failed_error(task, adapter)
         return WaitOutcome(task)
+
+    def _sync_wait_budget(self, adapter: "ModelAdapter") -> int:
+        """How long a sync row in flight is worth watching.
+
+        Its dispatch cannot outlive the client's request ceiling: past it plus the
+        write-back margin, either the row has its verdict or the dispatch is gone and
+        the sweeper will write one. Waiting longer would only watch a dead row.
+        """
+        ceiling = None
+        try:
+            ceiling = getattr(self._client_for(adapter), "request_timeout", None)
+        except Exception:  # noqa: BLE001 — a misconfigured provider fails at POST, not here
+            pass
+        if not isinstance(ceiling, (int, float)) or isinstance(ceiling, bool) or ceiling <= 0:
+            ceiling = DEFAULT_HTTP_TIMEOUT
+        return int(ceiling) + SYNC_WRITEBACK_GRACE_SECONDS
 
     # ── Query ────────────────────────────────────────────────────────────────
 

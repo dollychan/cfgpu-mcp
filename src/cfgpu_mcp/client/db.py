@@ -181,3 +181,38 @@ async def list_running_tasks(db: aiosqlite.Connection) -> list[dict]:
     ) as cur:
         rows = await cur.fetchall()
         return [_row_to_dict(r) for r in rows]
+
+
+async def list_stale_tasks(
+    db: aiosqlite.Connection, statuses: tuple[str, ...], updated_before: float, *, limit: int = 100,
+) -> list[dict]:
+    """Rows in ``statuses`` not updated since ``updated_before`` — see TaskRepository."""
+    if not statuses:
+        return []
+    placeholders = ",".join("?" * len(statuses))
+    async with db.execute(
+        f"SELECT * FROM tasks WHERE status IN ({placeholders}) AND updated_at < ?"
+        " ORDER BY updated_at LIMIT ?",
+        (*statuses, updated_before, limit),
+    ) as cur:
+        rows = await cur.fetchall()
+        return [_row_to_dict(r) for r in rows]
+
+
+async def fail_if_unchanged(
+    db: aiosqlite.Connection,
+    task_id: str,
+    *,
+    status: str,
+    updated_at: float,
+    error: str,
+    payload: dict,
+) -> bool:
+    """Compare-and-set the row to ``failed`` — see TaskRepository.fail_if_unchanged."""
+    cur = await db.execute(
+        "UPDATE tasks SET status='failed', result=NULL, error=?, payload=?, updated_at=?"
+        " WHERE id=? AND status=? AND updated_at=?",
+        (error, json.dumps(payload), time.time(), task_id, status, updated_at),
+    )
+    await db.commit()
+    return cur.rowcount == 1

@@ -43,6 +43,14 @@ class _FakeConn:
                 "upstream_task_id": None, "model_used": model_used,
             }
             return "INSERT 0 1"
+        elif verb == "UPDATE" and "status='failed'" in sql:
+            # fail_if_unchanged: compare-and-set on (status, updated_at).
+            error, payload, updated, task_id, expected_status, expected_updated = args
+            row = self.rows.get(task_id)
+            if row is None or row["status"] != expected_status or row["updated_at"] != expected_updated:
+                return "UPDATE 0"
+            row.update(status="failed", result=None, error=error, payload=payload, updated_at=updated)
+            return "UPDATE 1"
         elif verb == "UPDATE":
             status, result, error, updated, upstream_task_id, payload, task_id = args
             row = self.rows[task_id]
@@ -59,6 +67,10 @@ class _FakeConn:
         return self.rows.get(args[0])
 
     async def fetch(self, sql: str, *args):
+        if "updated_at <" in sql:  # list_stale_tasks
+            statuses, before, limit = args
+            rows = [r for r in self.rows.values() if r["status"] in statuses and r["updated_at"] < before]
+            return sorted(rows, key=lambda r: r["updated_at"])[:limit]
         return [r for r in self.rows.values() if r["status"] in args[0]]
 
 
@@ -197,3 +209,40 @@ async def test_list_running_includes_the_pre_upstream_states():
     await repo.insert_task("c", "m", "succeeded", {})
 
     assert {r["id"] for r in await repo.list_running_tasks()} == {"a", "b"}
+
+
+@pytest.mark.asyncio
+async def test_list_stale_tasks_filters_by_status_and_age():
+    repo, conn = _repo()
+    await repo.insert_task("old", "m", "dispatching", {})
+    await repo.insert_task("new", "m", "dispatching", {})
+    await repo.insert_task("done", "m", "succeeded", {})
+    conn.rows["old"]["updated_at"] = 100.0
+    conn.rows["new"]["updated_at"] = 900.0
+    conn.rows["done"]["updated_at"] = 100.0
+
+    rows = await repo.list_stale_tasks(("dispatching",), 500.0)
+    assert [r["id"] for r in rows] == ["old"]
+    assert rows[0]["payload"] == {}          # decoded like every other read
+
+
+@pytest.mark.asyncio
+async def test_fail_if_unchanged_is_a_compare_and_set():
+    """The sweeper writes only a row still exactly as it read it: a verdict written in
+    between (by the dispatch itself or another instance's sweeper) wins."""
+    repo, conn = _repo()
+    await repo.insert_task("t", "m", "dispatching", {"p": 1})
+    seen = conn.rows["t"]["updated_at"]
+
+    assert await repo.fail_if_unchanged(
+        "t", status="dispatching", updated_at=seen + 1, error="x", payload={"p": 1},
+    ) is False
+    assert conn.rows["t"]["status"] == "dispatching"
+
+    assert await repo.fail_if_unchanged(
+        "t", status="dispatching", updated_at=seen, error="lost", payload={"p": 1, "_error_type": "submission_lost"},
+    ) is True
+    row = await repo.get_task("t")
+    assert row["status"] == "failed"
+    assert row["error"] == "lost"
+    assert row["payload"]["_error_type"] == "submission_lost"

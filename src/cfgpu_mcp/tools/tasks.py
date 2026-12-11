@@ -31,7 +31,9 @@ def register(mcp: FastMCP) -> None:
           way. It may already have been charged. Do **not** resubmit the same job;
           keep querying this id. If the answer is lost the task becomes an error
           with `error_type: "submission_lost"`, and the error message says what to
-          do next.
+          do next. For a model that returns its result in one request (most image
+          models), this is also the ordinary state of a `wait=false` submission
+          while the result is being generated.
         """
         try:
             return split_with_i18n(

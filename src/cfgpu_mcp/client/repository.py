@@ -48,6 +48,27 @@ class TaskRepository(ABC):
     async def list_running_tasks(self) -> list[dict]: ...
 
     @abstractmethod
+    async def list_stale_tasks(
+        self, statuses: tuple[str, ...], updated_before: float, *, limit: int = 100,
+    ) -> list[dict]:
+        """Rows in one of ``statuses`` untouched since ``updated_before``, oldest first.
+
+        The sweeper's read (``task_sweeper.py``). Bounded by ``limit`` so one pass over a
+        large backlog cannot hold a connection for long; the next pass takes the rest.
+        """
+
+    @abstractmethod
+    async def fail_if_unchanged(
+        self, task_id: str, *, status: str, updated_at: float, error: str, payload: dict,
+    ) -> bool:
+        """Mark the row ``failed`` only if it is still exactly as it was read.
+
+        Compare-and-set on ``(status, updated_at)``: a dispatch that wrote its verdict
+        between the sweeper's read and this write wins, and so does another instance's
+        sweeper that got there first. Returns whether this call wrote the row.
+        """
+
+    @abstractmethod
     async def close(self) -> None: ...
 
 
@@ -89,6 +110,18 @@ class SqliteTaskRepository(TaskRepository):
 
     async def get_task(self, task_id: str) -> dict | None:
         return await db_ops.get_task(self._db, task_id)
+
+    async def list_stale_tasks(
+        self, statuses: tuple[str, ...], updated_before: float, *, limit: int = 100,
+    ) -> list[dict]:
+        return await db_ops.list_stale_tasks(self._db, statuses, updated_before, limit=limit)
+
+    async def fail_if_unchanged(
+        self, task_id: str, *, status: str, updated_at: float, error: str, payload: dict,
+    ) -> bool:
+        return await db_ops.fail_if_unchanged(
+            self._db, task_id, status=status, updated_at=updated_at, error=error, payload=payload,
+        )
 
     async def list_running_tasks(self) -> list[dict]:
         return await db_ops.list_running_tasks(self._db)

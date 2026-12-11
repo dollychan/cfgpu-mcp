@@ -138,3 +138,19 @@ async def test_concurrent_repo_init_creates_one(monkeypatch):
     assert calls == 1
     assert len({id(r) for r in repos}) == 1  # all callers get the same instance
     cfg_module._repo = None  # don't leak the dummy into other tests
+
+
+def test_dispatch_defaults_and_overrides(write_config):
+    assert load_settings().dispatch.background is True  # no file section → defaults
+    write_config("dispatch:\n  background: false\n  sweep_interval: 10\n  drain_seconds: 5\n")
+    d = load_settings().dispatch
+    assert (d.background, d.sweep, d.sweep_interval, d.drain_seconds) == (False, True, 10.0, 5.0)
+
+
+def test_dispatch_rejects_unknown_keys_and_non_bool_switches(write_config):
+    write_config("dispatch:\n  deferred: true\n")
+    with pytest.raises(ValueError, match="dispatch has unknown keys"):
+        load_settings()
+    write_config("dispatch:\n  background: 'no'\n")
+    with pytest.raises(ValueError, match="true or false"):
+        load_settings()

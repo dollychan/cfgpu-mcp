@@ -81,6 +81,17 @@ class CFGPUClient:
     def base_url(self) -> str:
         return self._base_url
 
+    @property
+    def request_timeout(self) -> float:
+        """The total seconds one request may take before aiohttp aborts it.
+
+        Public because it is also a fact about the *task row*: a sync model's whole
+        generation happens inside one POST, so a row that has been ``dispatching`` for
+        longer than this (plus a write-back margin) has no live dispatch behind it
+        anywhere. ``TaskManager.wait`` and the stale-row sweeper both key on it.
+        """
+        return float(self._timeout.total or DEFAULT_HTTP_TIMEOUT)
+
     def _resolve_token(self) -> str:
         """Token precedence: request ContextVar > constructor/env fallback.
 

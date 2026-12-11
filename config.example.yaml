@@ -62,6 +62,18 @@ providers:                     # extra upstreams beyond CFGPU itself; omit if yo
   # caller's CFGPU credential and belongs to CFGPU alone) and never falls back to
   # CFGPU_API_TOKEN — naming CFGPU_API_TOKEN here is refused at load time.
 
+dispatch:                      # only used when transport=streamable-http
+  background: true             # sync models (Seedream…): generate_*(wait=false) returns at once,
+                               # the POST runs on in this process; task_wait / task_status read
+                               # the row. false = the call holds until the upstream answers.
+  sweep: true                  # converge rows whose dispatch died with its process (restart,
+                               # crash) to failed/submission_lost. Never resends anything.
+  sweep_interval: 30           # seconds between sweeps
+  sweep_margin: 60             # extra slack past (http_timeout + 60s write-back) before a
+                               # `dispatching` row is declared lost
+  submitting_after: 60         # a `submitting` row this old was never sent
+  drain_seconds: 30            # on shutdown, wait this long for in-flight POSTs to write back
+
 task_db:
   url: sqlite:///~/.cfgpu/tasks.db
   # url: postgresql://user:pass@host:5432/cfgpu   # multi-instance horizontal scaling

@@ -102,5 +102,31 @@ class PostgresTaskRepository(TaskRepository):
             )
             return [_row_to_dict(r) for r in rows]
 
+    async def list_stale_tasks(
+        self, statuses: tuple[str, ...], updated_before: float, *, limit: int = 100,
+    ) -> list[dict]:
+        if not statuses:
+            return []
+        async with self._pool.acquire() as con:
+            rows = await con.fetch(
+                "SELECT * FROM tasks WHERE status = ANY($1::text[]) AND updated_at < $2"
+                " ORDER BY updated_at LIMIT $3",
+                list(statuses), updated_before, limit,
+            )
+            return [_row_to_dict(r) for r in rows]
+
+    async def fail_if_unchanged(
+        self, task_id: str, *, status: str, updated_at: float, error: str, payload: dict,
+    ) -> bool:
+        """Compare-and-set to ``failed``. Several instances may sweep the same row at the
+        same moment; the ``WHERE`` makes exactly one of them the writer."""
+        async with self._pool.acquire() as con:
+            tag = await con.execute(
+                "UPDATE tasks SET status='failed', result=NULL, error=$1, payload=$2, updated_at=$3"
+                " WHERE id=$4 AND status=$5 AND updated_at=$6",
+                error, json.dumps(payload), time.time(), task_id, status, updated_at,
+            )
+        return str(tag).rsplit(" ", 1)[-1] == "1"
+
     async def close(self) -> None:
         await self._pool.close()
