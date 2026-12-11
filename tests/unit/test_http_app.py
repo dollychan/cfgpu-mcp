@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from cfgpu_mcp.context import get_request_token
